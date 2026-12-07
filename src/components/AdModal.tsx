@@ -1,4 +1,4 @@
-﻿import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle } from 'lucide-react';
+import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle } from 'lucide-react';
 import { Ad, CATEGORY_LABELS, URGENCY_LABELS, URGENCY_COLORS } from '../types';
 import { formatDistanceToNow, format } from 'date-fns';
 import { ru } from 'date-fns/locale';

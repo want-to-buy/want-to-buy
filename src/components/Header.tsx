@@ -1,4 +1,4 @@
-﻿import { Search, Plus, ShoppingBag } from 'lucide-react';
+import { Search, Plus, ShoppingBag } from 'lucide-react';
 
 interface HeaderProps {
   searchQuery: string;

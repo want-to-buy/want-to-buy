@@ -1,4 +1,4 @@
-﻿import { Category, CATEGORY_LABELS, Ad } from '../types';
+import { Category, CATEGORY_LABELS, Ad } from '../types';
 
 interface CategoryFilterProps {
   selected: Category | 'all';

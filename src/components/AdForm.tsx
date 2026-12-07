@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+import { useState } from 'react';
 import { X, Send } from 'lucide-react';
 import { Ad, Category, Urgency, CATEGORY_LABELS, URGENCY_LABELS } from '../types';
 

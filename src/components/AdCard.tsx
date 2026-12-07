@@ -1,4 +1,4 @@
-﻿import { MapPin, Clock, Wallet, CheckCircle, Trash2, Eye } from 'lucide-react';
+import { MapPin, Clock, Wallet, CheckCircle, Trash2, Eye } from 'lucide-react';
 import { Ad, CATEGORY_LABELS, URGENCY_LABELS, URGENCY_COLORS } from '../types';
 import { formatDistanceToNow } from 'date-fns';
 import { ru } from 'date-fns/locale';

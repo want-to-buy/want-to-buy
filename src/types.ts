@@ -1,4 +1,4 @@
-﻿export interface Ad {
+export interface Ad {
   id: string;
   title: string;
   description: string;
