@@ -1,4 +1,4 @@
-﻿import { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Header from './components/Header';
 import CategoryFilter from './components/CategoryFilter';
@@ -10,10 +10,10 @@ import { Ad, Category } from './types';
 import { getAds, addAd, toggleFulfilled, deleteAd } from './utils/storage';
 import { ArrowUpDown } from 'lucide-react';
 
-type SortOption = 'newest' | 'oldest' | 'budget';
+type SortOption = 'newest' | 'oldest' | 'urgency';
 
 export default function App() {
-  const [ads, setAds] = useState<Ad[]>(getAds());
+  const [ads, setAds] = useState<Ad[]>(getAds);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Category | 'all'>('all');
   const [showForm, setShowForm] = useState(false);
@@ -27,7 +27,12 @@ export default function App() {
     if (selectedCategory !== 'all') result = result.filter((ad) => ad.category === selectedCategory);
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase();
-      result = result.filter((ad) => ad.title.toLowerCase().includes(query) || ad.description.toLowerCase().includes(query) || ad.location.toLowerCase().includes(query));
+      result = result.filter(
+        (ad) =>
+          ad.title.toLowerCase().includes(query) ||
+          ad.description.toLowerCase().includes(query) ||
+          ad.location.toLowerCase().includes(query),
+      );
     }
     switch (sortBy) {
       case 'newest':
@@ -36,7 +41,7 @@ export default function App() {
       case 'oldest':
         result = [...result].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
         break;
-      case 'budget':
+      case 'urgency':
         result = [...result].sort((a, b) => {
           const aU = a.urgency === 'high' ? 3 : a.urgency === 'medium' ? 2 : 1;
           const bU = b.urgency === 'high' ? 3 : b.urgency === 'medium' ? 2 : 1;
@@ -48,53 +53,85 @@ export default function App() {
   }, [ads, searchQuery, selectedCategory, sortBy, showFulfilled]);
 
   const handleAddAd = (adData: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => {
-    addAd(adData);
-    setAds(getAds());
+    const newAd = addAd(adData);
+    setAds((prev) => [newAd, ...prev]);
     setShowForm(false);
   };
 
   const handleToggleFulfilled = (id: string) => {
     toggleFulfilled(id);
-    setAds(getAds());
-    if (selectedAd?.id === id) setSelectedAd({ ...selectedAd, isFulfilled: !selectedAd.isFulfilled });
+    setAds((prev) =>
+      prev.map((ad) => (ad.id === id ? { ...ad, isFulfilled: !ad.isFulfilled } : ad)),
+    );
+    if (selectedAd?.id === id) {
+      setSelectedAd({ ...selectedAd, isFulfilled: !selectedAd.isFulfilled });
+    }
   };
 
   const handleDelete = (id: string) => {
     deleteAd(id);
-    setAds(getAds());
+    setAds((prev) => prev.filter((ad) => ad.id !== id));
     if (selectedAd?.id === id) setSelectedAd(null);
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-indigo-50/30 to-purple-50/20">
-      <Header searchQuery={searchQuery} onSearchChange={setSearchQuery} onNewAd={() => setShowForm(true)} totalAds={ads.length} />
+      <Header
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onNewAd={() => setShowForm(true)}
+        totalAds={ads.length}
+      />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-6 space-y-4">
           <CategoryFilter selected={selectedCategory} onSelect={setSelectedCategory} ads={ads} />
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <ArrowUpDown className="w-4 h-4 text-gray-400" />
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className="text-sm bg-white border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-300">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="text-sm bg-white border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-300"
+              >
                 <option value="newest">Сначала новые</option>
                 <option value="oldest">Сначала старые</option>
-                <option value="budget">По срочности</option>
+                <option value="urgency">По срочности</option>
               </select>
             </div>
             <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={showFulfilled} onChange={(e) => setShowFulfilled(e.target.checked)} className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
+              <input
+                type="checkbox"
+                checked={showFulfilled}
+                onChange={(e) => setShowFulfilled(e.target.checked)}
+                className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+              />
               <span className="text-sm text-gray-600">Показать найденные</span>
             </label>
           </div>
         </div>
         {(searchQuery || selectedCategory !== 'all') && (
-          <p className="text-sm text-gray-500 mb-4">Найдено: {filteredAds.length} из {ads.length} объявлений</p>
+          <p className="text-sm text-gray-500 mb-4">
+            Найдено: {filteredAds.length} из {ads.length} объявлений
+          </p>
         )}
         {filteredAds.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             <AnimatePresence mode="popLayout">
               {filteredAds.map((ad) => (
-                <motion.div key={ad.id} layout initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={{ duration: 0.3 }}>
-                  <AdCard ad={ad} onView={setSelectedAd} onToggleFulfilled={handleToggleFulfilled} onDelete={handleDelete} />
+                <motion.div
+                  key={ad.id}
+                  layout
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={{ duration: 0.3 }}
+                >
+                  <AdCard
+                    ad={ad}
+                    onView={setSelectedAd}
+                    onToggleFulfilled={handleToggleFulfilled}
+                    onDelete={handleDelete}
+                  />
                 </motion.div>
               ))}
             </AnimatePresence>
