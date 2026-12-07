@@ -77,13 +77,36 @@ const SAMPLE_ADS: Ad[] = [
   },
 ];
 
+function isAd(value: unknown): value is Ad {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.id === 'string' &&
+    typeof v.title === 'string' &&
+    typeof v.description === 'string' &&
+    typeof v.category === 'string' &&
+    typeof v.budget === 'string' &&
+    typeof v.contact === 'string' &&
+    typeof v.location === 'string' &&
+    typeof v.urgency === 'string' &&
+    typeof v.createdAt === 'string' &&
+    typeof v.isFulfilled === 'boolean'
+  );
+}
+
 export function getAds(): Ad[] {
   const stored = localStorage.getItem(STORAGE_KEY);
   if (!stored) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(SAMPLE_ADS));
     return SAMPLE_ADS;
   }
-  return JSON.parse(stored);
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return SAMPLE_ADS;
+    return parsed.filter(isAd);
+  } catch {
+    return SAMPLE_ADS;
+  }
 }
 
 export function saveAds(ads: Ad[]): void {
