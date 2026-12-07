@@ -1,11 +1,10 @@
-﻿import { Ad } from '../types';
-import { v4 as uuidv4 } from 'uuid';
+import { Ad } from '../types';
 
 const STORAGE_KEY = 'want-to-buy-ads';
 
 const SAMPLE_ADS: Ad[] = [
   {
-    id: uuidv4(),
+    id: 'sample-1',
     title: 'Ищу MacBook Pro M2',
     description: 'Нужен MacBook Pro на чипе M2 или M3, минимум 16 ГБ RAM. Рассмотрю б/у в хорошем состоянии. Нужен для работы с видеомонтажом и программированием.',
     category: 'electronics',
@@ -17,7 +16,7 @@ const SAMPLE_ADS: Ad[] = [
     isFulfilled: false,
   },
   {
-    id: uuidv4(),
+    id: 'sample-2',
     title: 'Велосипед горный',
     description: 'Ищу горный велосипед с алюминиевой рамой, 27.5 или 29 колёса. Желательно дисковые тормоза. Рост 175-180 см. Можно б/у.',
     category: 'sports',
@@ -29,7 +28,7 @@ const SAMPLE_ADS: Ad[] = [
     isFulfilled: false,
   },
   {
-    id: uuidv4(),
+    id: 'sample-3',
     title: 'Котята шотландской породы',
     description: 'Мечтаю о шотландском вислоухом котёнке. Окрас не важен, главное здоровый и ласковый. С документами и прививками.',
     category: 'pets',
@@ -41,7 +40,7 @@ const SAMPLE_ADS: Ad[] = [
     isFulfilled: false,
   },
   {
-    id: uuidv4(),
+    id: 'sample-4',
     title: '1-комнатная квартира в аренду',
     description: 'Ищу квартиру рядом с метро. Обязательно с ремонтом и мебелью. Бюджет до 40 000 руб/мес. Желательно рядом с парком.',
     category: 'realty',
@@ -53,7 +52,7 @@ const SAMPLE_ADS: Ad[] = [
     isFulfilled: false,
   },
   {
-    id: uuidv4(),
+    id: 'sample-5',
     title: 'Репетитор по математике ЕГЭ',
     description: 'Нужен репетитор для подготовки к ЕГЭ по математике (профиль). Ученик 11 класс. Занятия 2-3 раза в неделю, онлайн или очно.',
     category: 'services',
@@ -65,7 +64,7 @@ const SAMPLE_ADS: Ad[] = [
     isFulfilled: false,
   },
   {
-    id: uuidv4(),
+    id: 'sample-6',
     title: 'Коллекция книг Стивена Кинга',
     description: 'Собираю полную коллекцию книг Стивена Кинга в твёрдом переплёте. Интересуют как новые, так и б/у в хорошем состоянии.',
     category: 'books',
@@ -94,7 +93,7 @@ export function saveAds(ads: Ad[]): void {
 export function addAd(ad: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>): Ad {
   const newAd: Ad = {
     ...ad,
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
     isFulfilled: false,
   };
