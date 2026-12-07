@@ -44,15 +44,15 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
         <p className="text-gray-600 text-sm line-clamp-3 mb-4 leading-relaxed">{ad.description}</p>
         <div className="flex flex-col gap-2 mb-4">
           <div className="flex items-center gap-2 text-sm text-gray-500">
-            <Wallet className="w-4 h-4 text-green-500" />
+            <Wallet className="w-4 h-4 text-green-500" aria-hidden="true" />
             <span className="font-medium text-green-700">{ad.budget}</span>
           </div>
           <div className="flex items-center gap-2 text-sm text-gray-500">
-            <MapPin className="w-4 h-4 text-indigo-400" />
+            <MapPin className="w-4 h-4 text-indigo-400" aria-hidden="true" />
             <span>{ad.location}</span>
           </div>
           <div className="flex items-center gap-2 text-sm text-gray-400">
-            <Clock className="w-4 h-4" />
+            <Clock className="w-4 h-4" aria-hidden="true" />
             <span>{timeAgo}</span>
           </div>
         </div>
@@ -61,22 +61,25 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
             onClick={() => onView(ad)}
             className="flex items-center gap-1.5 text-sm text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
           >
-            <Eye className="w-4 h-4" /> Подробнее
+            <Eye className="w-4 h-4" aria-hidden="true" /> Подробнее
           </button>
           <div className="flex-1" />
           <button
             onClick={() => onToggleFulfilled(ad.id)}
-            className={`p-2 rounded-lg transition-colors ${ad.isFulfilled ? 'bg-green-100 text-green-600 hover:bg-green-200' : 'bg-gray-100 text-gray-400 hover:bg-green-100 hover:text-green-600'}`}
+            aria-label={ad.isFulfilled ? 'Отметить как активное' : 'Отметить как найденное'}
             title={ad.isFulfilled ? 'Отметить как активное' : 'Отметить как найденное'}
+            aria-pressed={ad.isFulfilled}
+            className={`p-2 rounded-lg transition-colors ${ad.isFulfilled ? 'bg-green-100 text-green-600 hover:bg-green-200' : 'bg-gray-100 text-gray-400 hover:bg-green-100 hover:text-green-600'}`}
           >
-            <CheckCircle className="w-4 h-4" />
+            <CheckCircle className="w-4 h-4" aria-hidden="true" />
           </button>
           <button
             onClick={() => onDelete(ad.id)}
-            className="p-2 rounded-lg bg-gray-100 text-gray-400 hover:bg-red-100 hover:text-red-600 transition-colors"
+            aria-label="Удалить объявление"
             title="Удалить"
+            className="p-2 rounded-lg bg-gray-100 text-gray-400 hover:bg-red-100 hover:text-red-600 transition-colors"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

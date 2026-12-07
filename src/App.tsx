@@ -92,10 +92,11 @@ export default function App() {
           <CategoryFilter selected={selectedCategory} onSelect={setSelectedCategory} ads={ads} />
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
-              <ArrowUpDown className="w-4 h-4 text-gray-400" />
+              <ArrowUpDown className="w-4 h-4 text-gray-400" aria-hidden="true" />
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
+                aria-label="Сортировка объявлений"
                 className="text-sm bg-white border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-300"
               >
                 <option value="newest">Сначала новые</option>
@@ -115,7 +116,7 @@ export default function App() {
           </div>
         </div>
         {(searchQuery || selectedCategory !== 'all') && (
-          <p className="text-sm text-gray-500 mb-4">
+          <p className="text-sm text-gray-500 mb-4" aria-live="polite">
             Найдено: {filteredAds.length} из {ads.length} объявлений
           </p>
         )}
