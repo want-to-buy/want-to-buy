@@ -1,0 +1,17 @@
+dist/
+coverage/
+.vite/
+node_modules/
+package-lock.json
+tree.txt
+tree-clean.txt
+_audit/
+want-to-buy-audit.zip
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.webp
+*.woff
+*.woff2
