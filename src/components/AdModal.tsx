@@ -1,0 +1,70 @@
+﻿import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle } from 'lucide-react';
+import { Ad, CATEGORY_LABELS, URGENCY_LABELS, URGENCY_COLORS } from '../types';
+import { formatDistanceToNow, format } from 'date-fns';
+import { ru } from 'date-fns/locale';
+
+interface AdModalProps {
+  ad: Ad;
+  onClose: () => void;
+}
+
+export default function AdModal({ ad, onClose }: AdModalProps) {
+  const timeAgo = formatDistanceToNow(new Date(ad.createdAt), { addSuffix: true, locale: ru });
+  const fullDate = format(new Date(ad.createdAt), 'd MMMM yyyy, HH:mm', { locale: ru });
+
+  return (
+    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-3xl z-10">
+          <div className="flex items-center gap-2">
+            {ad.isFulfilled && (
+              <span className="flex items-center gap-1 bg-green-100 text-green-700 text-xs font-medium px-2.5 py-1 rounded-full">
+                <CheckCircle className="w-3 h-3" /> Успешно найдено!
+              </span>
+            )}
+          </div>
+          <button onClick={onClose} className="p-2 rounded-xl hover:bg-gray-100 transition-colors">
+            <X className="w-5 h-5 text-gray-500" />
+          </button>
+        </div>
+        <div className="p-6 space-y-5">
+          <h2 className={`text-2xl font-bold text-gray-900 ${ad.isFulfilled ? 'line-through text-gray-400' : ''}`}>{ad.title}</h2>
+          <div className="flex flex-wrap gap-2">
+            <span className="bg-gray-100 text-gray-700 text-sm font-medium px-3 py-1.5 rounded-lg">{CATEGORY_LABELS[ad.category]}</span>
+            <span className={`text-sm font-medium px-3 py-1.5 rounded-lg ${URGENCY_COLORS[ad.urgency]}`}>
+              <AlertTriangle className="w-3.5 h-3.5 inline mr-1" />{URGENCY_LABELS[ad.urgency]}
+            </span>
+          </div>
+          <div className="bg-gray-50 rounded-2xl p-4">
+            <p className="text-gray-700 leading-relaxed whitespace-pre-wrap">{ad.description}</p>
+          </div>
+          <div className="space-y-3">
+            <div className="flex items-center gap-3 p-3 bg-green-50 rounded-xl">
+              <Wallet className="w-5 h-5 text-green-600" />
+              <div><p className="text-xs text-green-600 font-medium">Бюджет</p><p className="text-green-800 font-semibold">{ad.budget}</p></div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-xl">
+              <MapPin className="w-5 h-5 text-blue-600" />
+              <div><p className="text-xs text-blue-600 font-medium">Местоположение</p><p className="text-blue-800 font-semibold">{ad.location}</p></div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-purple-50 rounded-xl">
+              <Phone className="w-5 h-5 text-purple-600" />
+              <div><p className="text-xs text-purple-600 font-medium">Контакт</p><p className="text-purple-800 font-semibold">{ad.contact}</p></div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl">
+              <Clock className="w-5 h-5 text-gray-500" />
+              <div><p className="text-xs text-gray-500 font-medium">Опубликовано</p><p className="text-gray-700 font-semibold">{fullDate}</p><p className="text-gray-400 text-sm">({timeAgo})</p></div>
+            </div>
+          </div>
+          {!ad.isFulfilled && (
+            <div className="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-2xl p-4 text-center">
+              <p className="text-gray-600 text-sm mb-2">Знаете, где это можно найти?</p>
+              <p className="text-indigo-700 font-semibold">Свяжитесь с автором объявления!</p>
+              <p className="text-indigo-500 text-sm mt-1">{ad.contact}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

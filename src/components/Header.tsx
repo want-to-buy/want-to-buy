@@ -1,0 +1,50 @@
+﻿import { Search, Plus, ShoppingBag } from 'lucide-react';
+
+interface HeaderProps {
+  searchQuery: string;
+  onSearchChange: (query: string) => void;
+  onNewAd: () => void;
+  totalAds: number;
+}
+
+export default function Header({ searchQuery, onSearchChange, onNewAd, totalAds }: HeaderProps) {
+  return (
+    <header className="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500 text-white shadow-xl">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="bg-white/20 backdrop-blur-sm p-3 rounded-xl">
+              <ShoppingBag className="w-8 h-8" />
+            </div>
+            <div>
+              <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Хочу Купить!</h1>
+              <p className="text-white/80 text-sm">Доска объявлений покупателей</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 w-full md:w-auto">
+            <div className="relative flex-1 md:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                type="text"
+                placeholder="Что ищете?"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white/95 text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-white/50 shadow-inner"
+              />
+            </div>
+            <button
+              onClick={onNewAd}
+              className="flex items-center gap-2 bg-white text-indigo-600 px-4 py-2.5 rounded-xl font-semibold hover:bg-indigo-50 transition-all shadow-lg hover:shadow-xl hover:scale-105 active:scale-95"
+            >
+              <Plus className="w-5 h-5" />
+              <span className="hidden sm:inline">Разместить</span>
+            </button>
+          </div>
+        </div>
+        <div className="mt-4 flex items-center gap-2 text-white/70 text-sm">
+          <span className="bg-white/20 px-3 py-1 rounded-full">{totalAds} объявлений</span>
+        </div>
+      </div>
+    </header>
+  );
+}
