@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { X, Send } from 'lucide-react';
 import { Ad, Category, Urgency, CATEGORY_LABELS, URGENCY_LABELS } from '../types';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface AdFormProps {
   onSubmit: (ad: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => void;
@@ -8,6 +9,9 @@ interface AdFormProps {
 }
 
 export default function AdForm({ onSubmit, onClose }: AdFormProps) {
+  const dialogRef = useDialogA11y(onClose);
+  const titleId = useId();
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<Category>('other');
@@ -31,20 +35,38 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+    <div
+      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto focus:outline-none"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-3xl">
-          <h2 className="text-xl font-bold text-gray-900">Что вы ищете?</h2>
-          <button onClick={onClose} className="p-2 rounded-xl hover:bg-gray-100 transition-colors">
+          <h2 id={titleId} className="text-xl font-bold text-gray-900">
+            Что вы ищете?
+          </h2>
+          <button
+            onClick={onClose}
+            aria-label="Закрыть форму"
+            className="p-2 rounded-xl hover:bg-gray-100 transition-colors"
+          >
             <X className="w-5 h-5 text-gray-500" />
           </button>
         </div>
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+            <label htmlFor="ad-title" className="block text-sm font-semibold text-gray-700 mb-1.5">
               Что хотите купить? *
             </label>
             <input
+              id="ad-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -54,10 +76,14 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+            <label
+              htmlFor="ad-description"
+              className="block text-sm font-semibold text-gray-700 mb-1.5"
+            >
               Опишите подробнее *
             </label>
             <textarea
+              id="ad-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Расскажите, что именно вы ищете..."
@@ -67,8 +93,14 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Категория</label>
+            <label
+              htmlFor="ad-category"
+              className="block text-sm font-semibold text-gray-700 mb-1.5"
+            >
+              Категория
+            </label>
             <select
+              id="ad-category"
               value={category}
               onChange={(e) => setCategory(e.target.value as Category)}
               className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all bg-white"
@@ -81,15 +113,16 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             </select>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+            <span className="block text-sm font-semibold text-gray-700 mb-1.5">
               Насколько срочно?
-            </label>
-            <div className="grid grid-cols-3 gap-2">
+            </span>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Срочность">
               {(Object.entries(URGENCY_LABELS) as [Urgency, string][]).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setUrgency(key)}
+                  aria-pressed={urgency === key}
                   className={`py-2.5 px-3 rounded-xl text-sm font-medium transition-all ${urgency === key ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                 >
                   {label}
@@ -98,8 +131,11 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             </div>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Бюджет</label>
+            <label htmlFor="ad-budget" className="block text-sm font-semibold text-gray-700 mb-1.5">
+              Бюджет
+            </label>
             <input
+              id="ad-budget"
               type="text"
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
@@ -108,8 +144,14 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Город</label>
+            <label
+              htmlFor="ad-location"
+              className="block text-sm font-semibold text-gray-700 mb-1.5"
+            >
+              Город
+            </label>
             <input
+              id="ad-location"
               type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
@@ -118,10 +160,14 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+            <label
+              htmlFor="ad-contact"
+              className="block text-sm font-semibold text-gray-700 mb-1.5"
+            >
               Как с вами связаться?
             </label>
             <input
+              id="ad-contact"
               type="text"
               value={contact}
               onChange={(e) => setContact(e.target.value)}

@@ -1,7 +1,9 @@
+import { useId } from 'react';
 import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle } from 'lucide-react';
 import { Ad, CATEGORY_LABELS, URGENCY_LABELS, URGENCY_COLORS } from '../types';
 import { formatDistanceToNow, format } from 'date-fns';
 import { ru } from 'date-fns/locale';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface AdModalProps {
   ad: Ad;
@@ -9,6 +11,9 @@ interface AdModalProps {
 }
 
 export default function AdModal({ ad, onClose }: AdModalProps) {
+  const dialogRef = useDialogA11y(onClose);
+  const titleId = useId();
+
   const timeAgo = formatDistanceToNow(new Date(ad.createdAt), { addSuffix: true, locale: ru });
   const fullDate = format(new Date(ad.createdAt), 'd MMMM yyyy, HH:mm', { locale: ru });
 
@@ -18,7 +23,12 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-3xl z-10">
@@ -29,12 +39,17 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
               </span>
             )}
           </div>
-          <button onClick={onClose} className="p-2 rounded-xl hover:bg-gray-100 transition-colors">
+          <button
+            onClick={onClose}
+            aria-label="Закрыть окно"
+            className="p-2 rounded-xl hover:bg-gray-100 transition-colors"
+          >
             <X className="w-5 h-5 text-gray-500" />
           </button>
         </div>
         <div className="p-6 space-y-5">
           <h2
+            id={titleId}
             className={`text-2xl font-bold text-gray-900 ${ad.isFulfilled ? 'line-through text-gray-400' : ''}`}
           >
             {ad.title}
