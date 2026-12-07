@@ -41,26 +41,57 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
         </div>
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Что хотите купить? *</label>
-            <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Например: iPhone 15 Pro" className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all" required />
+            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+              Что хотите купить? *
+            </label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Например: iPhone 15 Pro"
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
+              required
+            />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Опишите подробнее *</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Расскажите, что именно вы ищете..." rows={4} className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all resize-none" required />
+            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+              Опишите подробнее *
+            </label>
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Расскажите, что именно вы ищете..."
+              rows={4}
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all resize-none"
+              required
+            />
           </div>
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-1.5">Категория</label>
-            <select value={category} onChange={(e) => setCategory(e.target.value as Category)} className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all bg-white">
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as Category)}
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all bg-white"
+            >
               {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-                <option key={key} value={key}>{label}</option>
+                <option key={key} value={key}>
+                  {label}
+                </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Насколько срочно?</label>
+            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+              Насколько срочно?
+            </label>
             <div className="grid grid-cols-3 gap-2">
               {(Object.entries(URGENCY_LABELS) as [Urgency, string][]).map(([key, label]) => (
-                <button key={key} type="button" onClick={() => setUrgency(key)} className={`py-2.5 px-3 rounded-xl text-sm font-medium transition-all ${urgency === key ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setUrgency(key)}
+                  className={`py-2.5 px-3 rounded-xl text-sm font-medium transition-all ${urgency === key ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                >
                   {label}
                 </button>
               ))}
@@ -68,17 +99,40 @@ export default function AdForm({ onSubmit, onClose }: AdFormProps) {
           </div>
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-1.5">Бюджет</label>
-            <input type="text" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="Например: 50 000 — 80 000 руб." className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all" />
+            <input
+              type="text"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              placeholder="Например: 50 000 — 80 000 руб."
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
+            />
           </div>
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-1.5">Город</label>
-            <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Например: Москва" className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all" />
+            <input
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="Например: Москва"
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
+            />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Как с вами связаться?</label>
-            <input type="text" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="Telegram, телефон, email..." className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all" />
+            <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+              Как с вами связаться?
+            </label>
+            <input
+              type="text"
+              value={contact}
+              onChange={(e) => setContact(e.target.value)}
+              placeholder="Telegram, телефон, email..."
+              className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
+            />
           </div>
-          <button type="submit" className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-3.5 rounded-xl font-semibold hover:from-indigo-700 hover:to-purple-700 transition-all shadow-lg hover:shadow-xl hover:scale-[1.02] active:scale-[0.98]">
+          <button
+            type="submit"
+            className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-3.5 rounded-xl font-semibold hover:from-indigo-700 hover:to-purple-700 transition-all shadow-lg hover:shadow-xl hover:scale-[1.02] active:scale-[0.98]"
+          >
             <Send className="w-5 h-5" /> Опубликовать объявление
           </button>
         </form>

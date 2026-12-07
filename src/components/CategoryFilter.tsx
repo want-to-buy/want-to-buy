@@ -7,7 +7,7 @@ interface CategoryFilterProps {
 }
 
 export default function CategoryFilter({ selected, onSelect, ads }: CategoryFilterProps) {
-  const categories: (Category | 'all')[] = ['all', ...Object.keys(CATEGORY_LABELS) as Category[]];
+  const categories: (Category | 'all')[] = ['all', ...(Object.keys(CATEGORY_LABELS) as Category[])];
 
   const getCount = (cat: Category | 'all') => {
     if (cat === 'all') return ads.length;
@@ -31,7 +31,9 @@ export default function CategoryFilter({ selected, onSelect, ads }: CategoryFilt
             }`}
           >
             {label}
-            <span className={`ml-1.5 text-xs ${isActive ? 'text-white/70' : 'text-gray-400'}`}>{count}</span>
+            <span className={`ml-1.5 text-xs ${isActive ? 'text-white/70' : 'text-gray-400'}`}>
+              {count}
+            </span>
           </button>
         );
       })}

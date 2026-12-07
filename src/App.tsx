@@ -24,7 +24,8 @@ export default function App() {
   const filteredAds = useMemo(() => {
     let result = ads;
     if (!showFulfilled) result = result.filter((ad) => !ad.isFulfilled);
-    if (selectedCategory !== 'all') result = result.filter((ad) => ad.category === selectedCategory);
+    if (selectedCategory !== 'all')
+      result = result.filter((ad) => ad.category === selectedCategory);
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase();
       result = result.filter(
@@ -36,10 +37,14 @@ export default function App() {
     }
     switch (sortBy) {
       case 'newest':
-        result = [...result].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        result = [...result].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        );
         break;
       case 'oldest':
-        result = [...result].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+        result = [...result].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        );
         break;
       case 'urgency':
         result = [...result].sort((a, b) => {
@@ -144,7 +149,9 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <p className="text-gray-500 text-sm">Хочу Купить — доска объявлений покупателей</p>
-            <p className="text-gray-400 text-xs">Сделано с любовью на React + TypeScript + Tailwind CSS</p>
+            <p className="text-gray-400 text-xs">
+              Сделано с любовью на React + TypeScript + Tailwind CSS
+            </p>
           </div>
         </div>
       </footer>
