@@ -10,6 +10,7 @@ import PrivacyPolicyModal from './components/PrivacyPolicyModal';
 import DisclaimerModal from './components/DisclaimerModal';
 import AuthModal from './components/AuthModal';
 import ProfileModal from './components/ProfileModal';
+import AdminModal from './components/AdminModal';
 import { Ad, Category } from './types';
 import { getAds, addAd, toggleFulfilled, deleteAd } from './utils/storage';
 import { useAuth } from './context/AuthContext';
@@ -33,6 +34,7 @@ export default function App() {
   const [showDisclaimer, setShowDisclaimer] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
 
   useEffect(() => {
     getAds()
@@ -120,6 +122,7 @@ export default function App() {
         totalAds={ads.length}
         onAuthClick={() => setShowAuth(true)}
         onProfileClick={() => setShowProfile(true)}
+        onAdminClick={() => setShowAdmin(true)}
       />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-6 space-y-4">
@@ -203,6 +206,16 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <AnimatePresence>
+        {showAdmin && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <AdminModal
+              onClose={() => setShowAdmin(false)}
+              onDeleteAd={(id) => setAds((prev) => prev.filter((a) => a.id !== id))}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {showProfile && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>

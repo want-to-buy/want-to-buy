@@ -8,6 +8,7 @@ export interface Ad {
   location: string;
   urgency: Urgency;
   createdAt: string;
+  authorId?: string | null;
   isFulfilled: boolean;
 }
 

@@ -1,4 +1,4 @@
-import { Search, Plus, ShoppingBag, User } from 'lucide-react';
+import { Search, Plus, ShoppingBag, User, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface HeaderProps {
@@ -8,6 +8,7 @@ interface HeaderProps {
   totalAds: number;
   onAuthClick: () => void;
   onProfileClick: () => void;
+  onAdminClick: () => void;
 }
 
 export default function Header({
@@ -17,6 +18,7 @@ export default function Header({
   totalAds,
   onAuthClick,
   onProfileClick,
+  onAdminClick,
 }: HeaderProps) {
   const { user } = useAuth();
 
@@ -56,6 +58,16 @@ export default function Header({
               <Plus className="w-5 h-5" aria-hidden="true" />
               <span className="hidden sm:inline">Разместить</span>
             </button>
+            {user?.role === 'ADMIN' && (
+              <button
+                onClick={onAdminClick}
+                className="flex items-center gap-2 bg-red-600 text-white px-4 py-2.5 rounded-xl font-semibold hover:bg-red-700 transition-all shadow-lg shrink-0"
+                title="Админ-панель"
+              >
+                <ShieldAlert className="w-5 h-5" />
+                <span className="hidden sm:inline">Админка</span>
+              </button>
+            )}
             {user ? (
               <button
                 onClick={onProfileClick}
