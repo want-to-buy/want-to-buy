@@ -18,7 +18,7 @@ export default function Header({ searchQuery, onSearchChange, onNewAd, totalAds 
             </div>
             <div>
               <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Хочу Купить!</h1>
-              <p className="text-white/80 text-sm">Доска объявлений покупателей</p>
+              <p className="text-white/95 text-sm">Доска объявлений покупателей</p>
             </div>
           </div>
           <div className="flex items-center gap-3 w-full md:w-auto">
@@ -46,7 +46,7 @@ export default function Header({ searchQuery, onSearchChange, onNewAd, totalAds 
             </button>
           </div>
         </div>
-        <div className="mt-4 flex items-center gap-2 text-white/70 text-sm">
+        <div className="mt-4 flex items-center gap-2 text-white/90 text-sm">
           <span className="bg-white/20 px-3 py-1 rounded-full">{totalAds} объявлений</span>
         </div>
       </div>

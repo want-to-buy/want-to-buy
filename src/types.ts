@@ -43,7 +43,7 @@ export const URGENCY_LABELS: Record<Urgency, string> = {
 };
 
 export const URGENCY_COLORS: Record<Urgency, string> = {
-  low: 'bg-blue-100 text-blue-800',
-  medium: 'bg-yellow-100 text-yellow-800',
-  high: 'bg-red-100 text-red-800',
+  low: 'bg-blue-100 text-blue-900',
+  medium: 'bg-yellow-100 text-yellow-900',
+  high: 'bg-red-100 text-red-900',
 };

@@ -95,7 +95,7 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
               <div>
                 <p className="text-xs text-gray-500 font-medium">Опубликовано</p>
                 <p className="text-gray-700 font-semibold">{fullDate}</p>
-                <p className="text-gray-400 text-sm">({timeAgo})</p>
+                <p className="text-gray-600 text-sm">({timeAgo})</p>
               </div>
             </div>
           </div>

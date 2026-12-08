@@ -117,7 +117,7 @@ export default function App() {
           </div>
         </div>
         {(searchQuery || selectedCategory !== 'all') && (
-          <p className="text-sm text-gray-500 mb-4" aria-live="polite">
+          <p className="text-sm text-gray-600 mb-4" aria-live="polite">
             Найдено: {filteredAds.length} из {ads.length} объявлений
           </p>
         )}

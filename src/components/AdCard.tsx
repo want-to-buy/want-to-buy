@@ -43,15 +43,15 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
         </div>
         <p className="text-gray-600 text-sm line-clamp-3 mb-4 leading-relaxed">{ad.description}</p>
         <div className="flex flex-col gap-2 mb-4">
-          <div className="flex items-center gap-2 text-sm text-gray-500">
+          <div className="flex items-center gap-2 text-sm text-gray-600">
             <Wallet className="w-4 h-4 text-green-500" aria-hidden="true" />
-            <span className="font-medium text-green-700">{ad.budget}</span>
+            <span className="font-medium text-green-800">{ad.budget}</span>
           </div>
-          <div className="flex items-center gap-2 text-sm text-gray-500">
+          <div className="flex items-center gap-2 text-sm text-gray-600">
             <MapPin className="w-4 h-4 text-indigo-400" aria-hidden="true" />
             <span>{ad.location}</span>
           </div>
-          <div className="flex items-center gap-2 text-sm text-gray-400">
+          <div className="flex items-center gap-2 text-sm text-gray-600">
             <Clock className="w-4 h-4" aria-hidden="true" />
             <span>{timeAgo}</span>
           </div>
