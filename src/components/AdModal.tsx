@@ -100,10 +100,17 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
             </div>
           </div>
           {!ad.isFulfilled && (
-            <div className="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-2xl p-4 text-center">
+            <div className="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-2xl p-4 text-center border border-indigo-100">
               <p className="text-gray-600 text-sm mb-2">Знаете, где это можно найти?</p>
               <p className="text-indigo-800 font-semibold">Свяжитесь с автором объявления!</p>
-              <p className="text-indigo-700 text-sm mt-1">{ad.contact}</p>
+              <p className="text-indigo-700 text-sm mt-1 mb-3">{ad.contact}</p>
+              <div className="bg-red-50 text-red-800 text-xs p-3 rounded-lg flex items-start gap-2 text-left mx-auto max-w-sm">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <p>
+                  Сервис не несёт ответственности за сделки. Проверяйте товар и контрагента перед
+                  оплатой.
+                </p>
+              </div>
             </div>
           )}
         </div>

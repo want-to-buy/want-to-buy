@@ -6,6 +6,8 @@ import AdCard from './components/AdCard';
 import AdForm from './components/AdForm';
 import AdModal from './components/AdModal';
 import EmptyState from './components/EmptyState';
+import PrivacyPolicyModal from './components/PrivacyPolicyModal';
+import DisclaimerModal from './components/DisclaimerModal';
 import { Ad, Category } from './types';
 import { getAds, addAd, toggleFulfilled, deleteAd } from './utils/storage';
 import { ArrowUpDown } from 'lucide-react';
@@ -21,6 +23,8 @@ export default function App() {
   const [selectedAd, setSelectedAd] = useState<Ad | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>('newest');
   const [showFulfilled, setShowFulfilled] = useState(true);
+  const [showPrivacy, setShowPrivacy] = useState(false);
+  const [showDisclaimer, setShowDisclaimer] = useState(false);
 
   const filteredAds = useMemo(() => {
     let result = ads;
@@ -151,9 +155,20 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <p className="text-gray-500 text-sm">Хочу Купить — доска объявлений покупателей</p>
-            <p className="text-gray-600 text-xs">
-              Сделано с любовью на React + TypeScript + Tailwind CSS
-            </p>
+            <div className="flex items-center gap-4 text-sm text-gray-600">
+              <button
+                onClick={() => setShowDisclaimer(true)}
+                className="hover:text-indigo-600 underline decoration-gray-300"
+              >
+                Дисклеймер
+              </button>
+              <button
+                onClick={() => setShowPrivacy(true)}
+                className="hover:text-indigo-600 underline decoration-gray-300"
+              >
+                Конфиденциальность
+              </button>
+            </div>
           </div>
         </div>
       </footer>
@@ -176,6 +191,20 @@ export default function App() {
             exit={prefersReducedMotion ? undefined : { opacity: 0 }}
           >
             <AdModal ad={selectedAd} onClose={() => setSelectedAd(null)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showPrivacy && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showDisclaimer && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <DisclaimerModal onClose={() => setShowDisclaimer(false)} />
           </motion.div>
         )}
       </AnimatePresence>

@@ -17,7 +17,9 @@ describe('App', () => {
     expect(screen.getByText('1-комнатная квартира в аренду')).toBeInTheDocument();
     expect(screen.getByText('Репетитор по математике ЕГЭ')).toBeInTheDocument();
     expect(screen.getByText('Коллекция книг Стивена Кинга')).toBeInTheDocument();
-    expect(screen.getByText(/Сделано с любовью/)).toBeInTheDocument();
+    expect(screen.getByText('Хочу Купить — доска объявлений покупателей')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Дисклеймер' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Конфиденциальность' })).toBeInTheDocument();
   });
 
   it('filters ads by search query and shows match counter', async () => {
