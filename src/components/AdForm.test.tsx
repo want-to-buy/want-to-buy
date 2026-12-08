@@ -18,10 +18,7 @@ describe('AdForm', () => {
     const onSubmit = vi.fn();
     const onClose = vi.fn();
     render(<AdForm onSubmit={onSubmit} onClose={onClose} />);
-    await user.type(
-      screen.getByPlaceholderText(/Например: iPhone 15 Pro/),
-      '  New iPhone  ',
-    );
+    await user.type(screen.getByPlaceholderText(/Например: iPhone 15 Pro/), '  New iPhone  ');
     await user.type(
       screen.getByPlaceholderText(/Расскажите, что именно вы ищете/),
       '  Need new phone  ',
