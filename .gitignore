@@ -62,3 +62,7 @@ playwright-report/
 test-results/
 blob-report/
 .playwright/
+# Server
+server/prisma/dev.db
+server/prisma/dev.db-journal
+server/.env

@@ -1,27 +1,42 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { vi, describe, it, expect } from 'vitest';
 import Header from './Header';
+import { AuthProvider } from '../context/AuthContext';
+
+const renderHeader = (props: Partial<React.ComponentProps<typeof Header>> = {}) => {
+  const defaultProps = {
+    searchQuery: '',
+    onSearchChange: () => {},
+    onNewAd: () => {},
+    totalAds: 0,
+    onAuthClick: () => {},
+    onProfileClick: () => {},
+  };
+
+  return render(
+    <AuthProvider>
+      <Header {...defaultProps} {...props} />
+    </AuthProvider>,
+  );
+};
 
 describe('Header', () => {
   it('renders logo, title and total ads count', () => {
-    render(<Header searchQuery="" onSearchChange={() => {}} onNewAd={() => {}} totalAds={42} />);
+    renderHeader({ totalAds: 42 });
     expect(screen.getByRole('heading', { name: 'Хочу Купить!' })).toBeInTheDocument();
     expect(screen.getByText('42 объявлений')).toBeInTheDocument();
   });
 
   it('renders the search input with initial value', () => {
-    render(
-      <Header searchQuery="iPhone" onSearchChange={() => {}} onNewAd={() => {}} totalAds={0} />,
-    );
+    renderHeader({ searchQuery: 'iPhone' });
     const input = screen.getByRole('searchbox', { name: 'Поиск по объявлениям' });
     expect(input).toHaveValue('iPhone');
   });
 
   it('calls onSearchChange with the new value', () => {
     const onSearchChange = vi.fn();
-    render(
-      <Header searchQuery="" onSearchChange={onSearchChange} onNewAd={() => {}} totalAds={0} />,
-    );
+    renderHeader({ onSearchChange });
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'test' } });
     expect(onSearchChange).toHaveBeenCalledTimes(1);
     expect(onSearchChange).toHaveBeenCalledWith('test');
@@ -30,8 +45,13 @@ describe('Header', () => {
   it('calls onNewAd when "Разместить" button is clicked', async () => {
     const user = userEvent.setup();
     const onNewAd = vi.fn();
-    render(<Header searchQuery="" onSearchChange={() => {}} onNewAd={onNewAd} totalAds={0} />);
+    renderHeader({ onNewAd });
     await user.click(screen.getByRole('button', { name: 'Разместить новое объявление' }));
     expect(onNewAd).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders "Войти" button when user is not logged in', () => {
+    renderHeader();
+    expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
   });
 });

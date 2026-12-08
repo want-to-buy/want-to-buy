@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import Header from './components/Header';
 import CategoryFilter from './components/CategoryFilter';
@@ -8,15 +8,21 @@ import AdModal from './components/AdModal';
 import EmptyState from './components/EmptyState';
 import PrivacyPolicyModal from './components/PrivacyPolicyModal';
 import DisclaimerModal from './components/DisclaimerModal';
+import AuthModal from './components/AuthModal';
+import ProfileModal from './components/ProfileModal';
 import { Ad, Category } from './types';
 import { getAds, addAd, toggleFulfilled, deleteAd } from './utils/storage';
+import { useAuth } from './context/AuthContext';
 import { ArrowUpDown } from 'lucide-react';
 
 type SortOption = 'newest' | 'oldest' | 'urgency';
 
 export default function App() {
   const prefersReducedMotion = useReducedMotion();
-  const [ads, setAds] = useState<Ad[]>(getAds);
+  const { user } = useAuth();
+
+  const [ads, setAds] = useState<Ad[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Category | 'all'>('all');
   const [showForm, setShowForm] = useState(false);
@@ -25,6 +31,15 @@ export default function App() {
   const [showFulfilled, setShowFulfilled] = useState(true);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [showDisclaimer, setShowDisclaimer] = useState(false);
+  const [showAuth, setShowAuth] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+
+  useEffect(() => {
+    getAds()
+      .then((data) => setAds(data))
+      .catch((err) => console.error(err))
+      .finally(() => setIsLoading(false));
+  }, []);
 
   const filteredAds = useMemo(() => {
     let result = ads;
@@ -62,26 +77,38 @@ export default function App() {
     return result;
   }, [ads, searchQuery, selectedCategory, sortBy, showFulfilled]);
 
-  const handleAddAd = (adData: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => {
-    const newAd = addAd(adData);
-    setAds((prev) => [newAd, ...prev]);
-    setShowForm(false);
-  };
-
-  const handleToggleFulfilled = (id: string) => {
-    toggleFulfilled(id);
-    setAds((prev) =>
-      prev.map((ad) => (ad.id === id ? { ...ad, isFulfilled: !ad.isFulfilled } : ad)),
-    );
-    if (selectedAd?.id === id) {
-      setSelectedAd({ ...selectedAd, isFulfilled: !selectedAd.isFulfilled });
+  const handleAddAd = async (adData: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => {
+    try {
+      const newAd = await addAd(adData, user?.id);
+      setAds((prev) => [newAd, ...prev]);
+      setShowForm(false);
+    } catch (err) {
+      console.error(err);
     }
   };
 
-  const handleDelete = (id: string) => {
-    deleteAd(id);
-    setAds((prev) => prev.filter((ad) => ad.id !== id));
-    if (selectedAd?.id === id) setSelectedAd(null);
+  const handleToggleFulfilled = async (id: string) => {
+    try {
+      await toggleFulfilled(id);
+      setAds((prev) =>
+        prev.map((ad) => (ad.id === id ? { ...ad, isFulfilled: !ad.isFulfilled } : ad)),
+      );
+      if (selectedAd?.id === id) {
+        setSelectedAd({ ...selectedAd, isFulfilled: !selectedAd.isFulfilled });
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteAd(id);
+      setAds((prev) => prev.filter((ad) => ad.id !== id));
+      if (selectedAd?.id === id) setSelectedAd(null);
+    } catch (err) {
+      console.error(err);
+    }
   };
 
   return (
@@ -91,6 +118,8 @@ export default function App() {
         onSearchChange={setSearchQuery}
         onNewAd={() => setShowForm(true)}
         totalAds={ads.length}
+        onAuthClick={() => setShowAuth(true)}
+        onProfileClick={() => setShowProfile(true)}
       />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-6 space-y-4">
@@ -125,7 +154,9 @@ export default function App() {
             Найдено: {filteredAds.length} из {ads.length} объявлений
           </p>
         )}
-        {filteredAds.length > 0 ? (
+        {isLoading ? (
+          <div className="text-center py-20 text-gray-500">Загрузка объявлений...</div>
+        ) : filteredAds.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             <AnimatePresence mode="popLayout">
               {filteredAds.map((ad) => (
@@ -173,6 +204,39 @@ export default function App() {
         </div>
       </footer>
       <AnimatePresence>
+        {showProfile && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <ProfileModal
+              onClose={() => setShowProfile(false)}
+              onViewAd={setSelectedAd}
+              onToggleFulfilled={handleToggleFulfilled}
+              onDelete={handleDelete}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showAuth && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <AuthModal onClose={() => setShowAuth(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showPrivacy && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showDisclaimer && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <DisclaimerModal onClose={() => setShowDisclaimer(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
         {showForm && (
           <motion.div
             initial={prefersReducedMotion ? false : { opacity: 0 }}
@@ -191,20 +255,6 @@ export default function App() {
             exit={prefersReducedMotion ? undefined : { opacity: 0 }}
           >
             <AdModal ad={selectedAd} onClose={() => setSelectedAd(null)} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <AnimatePresence>
-        {showPrivacy && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <AnimatePresence>
-        {showDisclaimer && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <DisclaimerModal onClose={() => setShowDisclaimer(false)} />
           </motion.div>
         )}
       </AnimatePresence>

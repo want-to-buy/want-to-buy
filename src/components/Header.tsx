@@ -1,13 +1,25 @@
-import { Search, Plus, ShoppingBag } from 'lucide-react';
+import { Search, Plus, ShoppingBag, User } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 interface HeaderProps {
   searchQuery: string;
   onSearchChange: (query: string) => void;
   onNewAd: () => void;
   totalAds: number;
+  onAuthClick: () => void;
+  onProfileClick: () => void;
 }
 
-export default function Header({ searchQuery, onSearchChange, onNewAd, totalAds }: HeaderProps) {
+export default function Header({
+  searchQuery,
+  onSearchChange,
+  onNewAd,
+  totalAds,
+  onAuthClick,
+  onProfileClick,
+}: HeaderProps) {
+  const { user } = useAuth();
+
   return (
     <header className="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500 text-white shadow-xl">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -39,11 +51,27 @@ export default function Header({ searchQuery, onSearchChange, onNewAd, totalAds 
             <button
               onClick={onNewAd}
               aria-label="Разместить новое объявление"
-              className="flex items-center gap-2 bg-white text-indigo-600 px-4 py-2.5 rounded-xl font-semibold hover:bg-indigo-50 transition-all shadow-lg hover:shadow-xl hover:scale-105 active:scale-95"
+              className="flex items-center gap-2 bg-white text-indigo-600 px-4 py-2.5 rounded-xl font-semibold hover:bg-indigo-50 transition-all shadow-lg hover:shadow-xl hover:scale-105 active:scale-95 shrink-0"
             >
               <Plus className="w-5 h-5" aria-hidden="true" />
               <span className="hidden sm:inline">Разместить</span>
             </button>
+            {user ? (
+              <button
+                onClick={onProfileClick}
+                className="flex items-center gap-2 bg-indigo-500 text-white px-4 py-2.5 rounded-xl font-semibold hover:bg-indigo-400 transition-all shrink-0"
+              >
+                <User className="w-5 h-5" />
+                <span className="hidden sm:inline">{user.name}</span>
+              </button>
+            ) : (
+              <button
+                onClick={onAuthClick}
+                className="flex items-center gap-2 bg-indigo-500 text-white px-4 py-2.5 rounded-xl font-semibold hover:bg-indigo-400 transition-all shrink-0"
+              >
+                Войти
+              </button>
+            )}
           </div>
         </div>
         <div className="mt-4 flex items-center gap-2 text-white/90 text-sm">
