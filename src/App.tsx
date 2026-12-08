@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import Header from './components/Header';
 import CategoryFilter from './components/CategoryFilter';
 import AdCard from './components/AdCard';
@@ -13,6 +13,7 @@ import { ArrowUpDown } from 'lucide-react';
 type SortOption = 'newest' | 'oldest' | 'urgency';
 
 export default function App() {
+  const prefersReducedMotion = useReducedMotion();
   const [ads, setAds] = useState<Ad[]>(getAds);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Category | 'all'>('all');
@@ -150,7 +151,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <p className="text-gray-500 text-sm">Хочу Купить — доска объявлений покупателей</p>
-            <p className="text-gray-400 text-xs">
+            <p className="text-gray-600 text-xs">
               Сделано с любовью на React + TypeScript + Tailwind CSS
             </p>
           </div>
@@ -158,14 +159,22 @@ export default function App() {
       </footer>
       <AnimatePresence>
         {showForm && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={prefersReducedMotion ? undefined : { opacity: 0 }}
+          >
             <AdForm onSubmit={handleAddAd} onClose={() => setShowForm(false)} />
           </motion.div>
         )}
       </AnimatePresence>
       <AnimatePresence>
         {selectedAd && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={prefersReducedMotion ? undefined : { opacity: 0 }}
+          >
             <AdModal ad={selectedAd} onClose={() => setSelectedAd(null)} />
           </motion.div>
         )}
