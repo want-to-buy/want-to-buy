@@ -48,7 +48,7 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
             <span className="font-medium text-green-800">{ad.budget}</span>
           </div>
           <div className="flex items-center gap-2 text-sm text-gray-600">
-            <MapPin className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+            <MapPin className="w-4 h-4 text-indigo-600" aria-hidden="true" />
             <span>{ad.location}</span>
           </div>
           <div className="flex items-center gap-2 text-sm text-gray-600">
@@ -59,7 +59,7 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
         <div className="flex items-center gap-2 pt-3 border-t border-gray-100">
           <button
             onClick={() => onView(ad)}
-            className="flex items-center gap-1.5 text-sm text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
+            className="flex items-center gap-1.5 text-sm text-indigo-700 hover:text-indigo-900 font-medium transition-colors"
           >
             <Eye className="w-4 h-4" aria-hidden="true" /> Подробнее
           </button>

@@ -102,8 +102,8 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
           {!ad.isFulfilled && (
             <div className="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-2xl p-4 text-center">
               <p className="text-gray-600 text-sm mb-2">Знаете, где это можно найти?</p>
-              <p className="text-indigo-700 font-semibold">Свяжитесь с автором объявления!</p>
-              <p className="text-indigo-500 text-sm mt-1">{ad.contact}</p>
+              <p className="text-indigo-800 font-semibold">Свяжитесь с автором объявления!</p>
+              <p className="text-indigo-700 text-sm mt-1">{ad.contact}</p>
             </div>
           )}
         </div>
