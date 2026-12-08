@@ -9,6 +9,8 @@ export interface Ad {
   urgency: Urgency;
   createdAt: string;
   authorId?: string | null;
+  authorRating?: number;
+  authorReviewCount?: number;
   isFulfilled: boolean;
 }
 
@@ -48,3 +50,13 @@ export const URGENCY_COLORS: Record<Urgency, string> = {
   medium: 'bg-yellow-100 text-yellow-900',
   high: 'bg-red-100 text-red-900',
 };
+export interface Review {
+  id: string;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+  authorId: string;
+  targetId: string;
+  adId: string | null;
+  author?: { id: string; name: string };
+}

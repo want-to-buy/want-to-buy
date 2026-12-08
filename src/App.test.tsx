@@ -1,9 +1,35 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
+import React, { ReactNode } from 'react';
 import App from './App';
 import { AuthProvider } from './context/AuthContext';
 
+vi.mock('framer-motion', () => ({
+  motion: {
+    div: ({
+      children,
+      layout: _layout,
+      initial: _initial,
+      animate: _animate,
+      exit: _exit,
+      transition: _transition,
+      ...props
+    }: React.ComponentProps<'div'> & {
+      children?: ReactNode;
+      layout?: unknown;
+      initial?: unknown;
+      animate?: unknown;
+      exit?: unknown;
+      transition?: unknown;
+    }) => <div {...props}>{children}</div>,
+  },
+  AnimatePresence: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  useReducedMotion: () => true,
+}));
+
+// ВАЖНО: Задаем четкие даты, чтобы MacBook всегда был первым (самым новым),
+// а Книги — последними. Иначе сортировка по миллисекундам путает порядок.
 const SAMPLE_ADS = [
   {
     id: '1',
@@ -15,7 +41,7 @@ const SAMPLE_ADS = [
     contact: 'c1',
     urgency: 'medium',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-06T00:00:00Z',
   },
   {
     id: '2',
@@ -27,7 +53,7 @@ const SAMPLE_ADS = [
     contact: 'c2',
     urgency: 'low',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-05T00:00:00Z',
   },
   {
     id: '3',
@@ -39,7 +65,7 @@ const SAMPLE_ADS = [
     contact: 'c3',
     urgency: 'high',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-04T00:00:00Z',
   },
   {
     id: '4',
@@ -51,7 +77,7 @@ const SAMPLE_ADS = [
     contact: 'c4',
     urgency: 'high',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-03T00:00:00Z',
   },
   {
     id: '5',
@@ -63,7 +89,7 @@ const SAMPLE_ADS = [
     contact: 'c5',
     urgency: 'medium',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-02T00:00:00Z',
   },
   {
     id: '6',
@@ -75,7 +101,7 @@ const SAMPLE_ADS = [
     contact: 'c6',
     urgency: 'low',
     isFulfilled: false,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-01-01T00:00:00Z',
   },
 ];
 
@@ -203,6 +229,7 @@ describe('App', () => {
 
     await screen.findByText('Ищу MacBook Pro M2');
 
+    // Удаляем первую карточку (MacBook)
     await user.click(screen.getAllByRole('button', { name: 'Удалить объявление' })[0]);
 
     await waitFor(() => {
@@ -220,6 +247,7 @@ describe('App', () => {
     await user.click(screen.getAllByRole('button', { name: 'Отметить как найденное' })[0]);
     expect(await screen.findByText('Найдено')).toBeInTheDocument();
 
+    // Используем user.click для чекбокса (fireEvent может не триггерить onChange в контролируемых компонентах)
     await user.click(screen.getByRole('checkbox'));
 
     await waitFor(() => {

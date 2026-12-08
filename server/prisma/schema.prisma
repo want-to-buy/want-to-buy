@@ -1,0 +1,55 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         String   @default("USER")
+  createdAt    DateTime @default(now())
+  ads          Ad[]
+  
+  reviewsWritten  Review[] @relation("ReviewsAuthor")
+  reviewsReceived Review[] @relation("ReviewsTarget")
+}
+
+model Ad {
+  id          String   @id @default(uuid())
+  title       String
+  description String
+  category    String
+  budget      String
+  contact     String
+  location    String
+  urgency     String
+  isFulfilled Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  
+  authorId    String?
+  author      User?    @relation(fields: [authorId], references: [id])
+  
+  reviews     Review[]
+}
+
+model Review {
+  id          String   @id @default(uuid())
+  rating      Int
+  comment     String?
+  createdAt   DateTime @default(now())
+  
+  authorId    String
+  author      User     @relation("ReviewsAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  
+  targetId    String
+  target      User     @relation("ReviewsTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  
+  adId        String?
+  ad          Ad?      @relation(fields: [adId], references: [id], onDelete: SetNull)
+}
