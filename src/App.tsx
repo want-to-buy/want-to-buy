@@ -11,6 +11,8 @@ import DisclaimerModal from './components/DisclaimerModal';
 import AuthModal from './components/AuthModal';
 import ProfileModal from './components/ProfileModal';
 import AdminModal from './components/AdminModal';
+import NotificationsModal from './components/NotificationsModal';
+import { getUserNotifications } from './utils/storage';
 import { Ad, Category } from './types';
 import { getAds, addAd, toggleFulfilled, deleteAd } from './utils/storage';
 import { useAuth } from './context/AuthContext';
@@ -35,6 +37,8 @@ export default function App() {
   const [showAuth, setShowAuth] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
     getAds()
@@ -42,6 +46,14 @@ export default function App() {
       .catch((err) => console.error(err))
       .finally(() => setIsLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (user) {
+      getUserNotifications(user.id)
+        .then((notifs) => setUnreadCount(notifs.filter((n) => !n.isRead).length))
+        .catch(console.error);
+    }
+  }, [user]);
 
   const filteredAds = useMemo(() => {
     let result = ads;
@@ -123,6 +135,8 @@ export default function App() {
         onAuthClick={() => setShowAuth(true)}
         onProfileClick={() => setShowProfile(true)}
         onAdminClick={() => setShowAdmin(true)}
+        onNotificationsClick={() => setShowNotifications(true)}
+        unreadCount={unreadCount}
       />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-6 space-y-4">
@@ -206,6 +220,18 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <AnimatePresence>
+        {showNotifications && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <NotificationsModal
+              onClose={() => setShowNotifications(false)}
+              onRead={() => {
+                setUnreadCount((prev) => Math.max(0, prev - 1));
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {showAdmin && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>

@@ -18,6 +18,7 @@ model User {
   
   reviewsWritten  Review[] @relation("ReviewsAuthor")
   reviewsReceived Review[] @relation("ReviewsTarget")
+  notifications   Notification[]
 }
 
 model Ad {
@@ -52,4 +53,15 @@ model Review {
   
   adId        String?
   ad          Ad?      @relation(fields: [adId], references: [id], onDelete: SetNull)
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  title     String
+  message   String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

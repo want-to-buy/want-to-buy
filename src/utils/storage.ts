@@ -1,4 +1,4 @@
-import { Ad, Review, User } from '../types';
+import { Ad, Review, User, Notification } from '../types';
 
 const API_URL = '/api/ads';
 
@@ -78,4 +78,23 @@ export async function updateUserRole(
   });
   if (!response.ok) throw new Error('Failed to update user role');
   return response.json();
+}
+// === Уведомления ===
+export async function sendBroadcast(title: string, message: string): Promise<void> {
+  const response = await fetch('/api/notifications/broadcast', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, message }),
+  });
+  if (!response.ok) throw new Error('Failed to broadcast');
+}
+
+export async function getUserNotifications(userId: string): Promise<Notification[]> {
+  const response = await fetch(`/api/notifications/${userId}`);
+  if (!response.ok) throw new Error('Failed to fetch notifications');
+  return response.json();
+}
+
+export async function markNotificationRead(id: string): Promise<void> {
+  await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
 }

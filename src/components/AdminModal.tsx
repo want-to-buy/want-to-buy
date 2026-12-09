@@ -1,7 +1,16 @@
 import { useEffect, useState, useId } from 'react';
-import { X, Loader2, ShieldAlert, Users, FileText, CheckCircle2, XCircle } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  ShieldAlert,
+  Users,
+  FileText,
+  CheckCircle2,
+  XCircle,
+  Send,
+} from 'lucide-react';
 import { useDialogA11y } from '../hooks/useDialogA11y';
-import { getAds, getAllUsers, updateUserRole } from '../utils/storage';
+import { getAds, getAllUsers, updateUserRole, sendBroadcast } from '../utils/storage';
 import { Ad, User } from '../types';
 
 interface AdminModalProps {
@@ -12,10 +21,15 @@ export default function AdminModal({ onClose }: AdminModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
 
-  const [activeTab, setActiveTab] = useState<'stats' | 'users'>('stats');
+  const [activeTab, setActiveTab] = useState<'stats' | 'users' | 'broadcast'>('stats');
   const [ads, setAds] = useState<Ad[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  // Стейты для рассылки
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcMessage, setBcMessage] = useState('');
+  const [bcStatus, setBcStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
 
   useEffect(() => {
     Promise.all([getAds(), getAllUsers()])
@@ -43,7 +57,22 @@ export default function AdminModal({ onClose }: AdminModalProps) {
     }
   };
 
-  // Статистика
+  const handleBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bcTitle.trim() || !bcMessage.trim()) return;
+    setBcStatus('loading');
+    try {
+      await sendBroadcast(bcTitle, bcMessage);
+      setBcStatus('success');
+      setBcTitle('');
+      setBcMessage('');
+      setTimeout(() => setBcStatus('idle'), 3000);
+    } catch (err) {
+      console.error(err);
+      setBcStatus('error');
+    }
+  };
+
   const totalUsers = users.length;
   const totalAds = ads.length;
   const activeAds = ads.filter((a) => !a.isFulfilled).length;
@@ -76,26 +105,24 @@ export default function AdminModal({ onClose }: AdminModalProps) {
           </button>
         </div>
 
-        <div className="flex border-b border-gray-100 px-6 shrink-0 bg-gray-50">
+        <div className="flex border-b border-gray-100 px-6 shrink-0 bg-gray-50 overflow-x-auto">
           <button
             onClick={() => setActiveTab('stats')}
-            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 transition-colors ${
-              activeTab === 'stats'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
-            }`}
+            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 whitespace-nowrap transition-colors ${activeTab === 'stats' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
           >
             <FileText className="w-4 h-4" /> Статистика
           </button>
           <button
             onClick={() => setActiveTab('users')}
-            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 transition-colors ${
-              activeTab === 'users'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
-            }`}
+            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 whitespace-nowrap transition-colors ${activeTab === 'users' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
           >
             <Users className="w-4 h-4" /> Пользователи ({totalUsers})
+          </button>
+          <button
+            onClick={() => setActiveTab('broadcast')}
+            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 whitespace-nowrap transition-colors ${activeTab === 'broadcast' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+          >
+            <Send className="w-4 h-4" /> Рассылка
           </button>
         </div>
 
@@ -143,7 +170,7 @@ export default function AdminModal({ onClose }: AdminModalProps) {
                 </div>
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'users' ? (
             <div className="space-y-2">
               {users.map((user) => (
                 <div
@@ -156,13 +183,7 @@ export default function AdminModal({ onClose }: AdminModalProps) {
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <span
-                      className={`text-xs font-medium px-2 py-1 rounded-lg ${
-                        user.role === 'ADMIN'
-                          ? 'bg-red-100 text-red-800'
-                          : user.role === 'SUPPLIER'
-                            ? 'bg-blue-100 text-blue-800'
-                            : 'bg-green-100 text-green-800'
-                      }`}
+                      className={`text-xs font-medium px-2 py-1 rounded-lg ${user.role === 'ADMIN' ? 'bg-red-100 text-red-800' : user.role === 'SUPPLIER' ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800'}`}
                     >
                       {user.role}
                     </span>
@@ -177,6 +198,65 @@ export default function AdminModal({ onClose }: AdminModalProps) {
                 </div>
               ))}
             </div>
+          ) : (
+            <form onSubmit={handleBroadcast} className="max-w-lg mx-auto space-y-4">
+              <div className="bg-blue-50 text-blue-800 text-sm p-4 rounded-xl border border-blue-100">
+                Сообщение будет отправлено всем {totalUsers} зарегистрированным пользователям.
+              </div>
+              <div>
+                <label
+                  htmlFor="bc-title"
+                  className="block text-sm font-semibold text-gray-700 mb-1.5"
+                >
+                  Заголовок
+                </label>
+                <input
+                  id="bc-title"
+                  type="text"
+                  value={bcTitle}
+                  onChange={(e) => setBcTitle(e.target.value)}
+                  required
+                  placeholder="Например: Обновление сервиса"
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="bc-msg"
+                  className="block text-sm font-semibold text-gray-700 mb-1.5"
+                >
+                  Текст сообщения
+                </label>
+                <textarea
+                  id="bc-msg"
+                  value={bcMessage}
+                  onChange={(e) => setBcMessage(e.target.value)}
+                  required
+                  rows={4}
+                  placeholder="Что вы хотите сообщить?"
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none resize-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={bcStatus === 'loading'}
+                className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 transition-all disabled:opacity-50"
+              >
+                {bcStatus === 'loading' ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" /> Отправка...
+                  </>
+                ) : bcStatus === 'success' ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5" /> Отправлено!
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-5 h-5" /> Отправить всем
+                  </>
+                )}
+              </button>
+            </form>
           )}
         </div>
       </div>

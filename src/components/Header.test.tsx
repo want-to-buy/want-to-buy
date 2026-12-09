@@ -13,6 +13,8 @@ const renderHeader = (props: Partial<React.ComponentProps<typeof Header>> = {}) 
     onAuthClick: () => {},
     onProfileClick: () => {},
     onAdminClick: () => {},
+    onNotificationsClick: () => {},
+    unreadCount: 0,
   };
 
   return render(

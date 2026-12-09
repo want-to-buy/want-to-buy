@@ -69,3 +69,11 @@ export const URGENCY_COLORS: Record<Urgency, string> = {
   medium: 'bg-yellow-100 text-yellow-800',
   high: 'bg-red-100 text-red-800',
 };
+export interface Notification {
+  id: string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+  userId: string;
+}
