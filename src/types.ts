@@ -8,10 +8,10 @@ export interface Ad {
   location: string;
   urgency: Urgency;
   createdAt: string;
+  isFulfilled: boolean;
   authorId?: string | null;
   authorRating?: number;
   authorReviewCount?: number;
-  isFulfilled: boolean;
 }
 
 export type Category =
@@ -26,6 +26,25 @@ export type Category =
   | 'other';
 
 export type Urgency = 'low' | 'medium' | 'high';
+
+export interface Review {
+  id: string;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+  authorId: string;
+  targetId: string;
+  adId: string | null;
+  author?: { id: string; name: string };
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  createdAt: string;
+}
 
 export const CATEGORY_LABELS: Record<Category, string> = {
   electronics: '🔌 Электроника',
@@ -46,17 +65,7 @@ export const URGENCY_LABELS: Record<Urgency, string> = {
 };
 
 export const URGENCY_COLORS: Record<Urgency, string> = {
-  low: 'bg-blue-100 text-blue-900',
-  medium: 'bg-yellow-100 text-yellow-900',
-  high: 'bg-red-100 text-red-900',
+  low: 'bg-blue-100 text-blue-800',
+  medium: 'bg-yellow-100 text-yellow-800',
+  high: 'bg-red-100 text-red-800',
 };
-export interface Review {
-  id: string;
-  rating: number;
-  comment: string | null;
-  createdAt: string;
-  authorId: string;
-  targetId: string;
-  adId: string | null;
-  author?: { id: string; name: string };
-}

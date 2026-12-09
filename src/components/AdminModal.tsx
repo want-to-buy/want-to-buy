@@ -1,38 +1,53 @@
 import { useEffect, useState, useId } from 'react';
-import { X, Loader2, Trash2, ShieldAlert } from 'lucide-react';
+import { X, Loader2, ShieldAlert, Users, FileText, CheckCircle2, XCircle } from 'lucide-react';
 import { useDialogA11y } from '../hooks/useDialogA11y';
-import { getAds, deleteAd } from '../utils/storage';
-import { Ad } from '../types';
+import { getAds, getAllUsers, updateUserRole } from '../utils/storage';
+import { Ad, User } from '../types';
 
 interface AdminModalProps {
   onClose: () => void;
-  onDeleteAd: (id: string) => void;
 }
 
-export default function AdminModal({ onClose, onDeleteAd }: AdminModalProps) {
+export default function AdminModal({ onClose }: AdminModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
+
+  const [activeTab, setActiveTab] = useState<'stats' | 'users'>('stats');
   const [ads, setAds] = useState<Ad[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    getAds()
-      .then((data) => setAds(data))
+    Promise.all([getAds(), getAllUsers()])
+      .then(([adsData, usersData]) => {
+        setAds(adsData);
+        setUsers(usersData);
+      })
       .catch((err: Error) => console.error(err))
       .finally(() => setIsLoading(false));
   }, []);
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Удалить это объявление навсегда?')) return;
+  const handleToggleRole = async (user: User) => {
+    const newRole = user.role === 'ADMIN' ? 'USER' : 'ADMIN';
+    if (
+      !window.confirm(`Вы уверены, что хотите назначить пользователю ${user.name} роль ${newRole}?`)
+    )
+      return;
+
     try {
-      await deleteAd(id);
-      setAds((prev) => prev.filter((a) => a.id !== id));
-      onDeleteAd(id); // Обновляем главный стейт, если эта модалка открыта поверх App
+      const updated = await updateUserRole(user.id, newRole);
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: updated.role } : u)));
     } catch (err) {
       console.error(err);
-      alert('Ошибка при удалении');
+      alert('Ошибка при изменении роли');
     }
   };
+
+  // Статистика
+  const totalUsers = users.length;
+  const totalAds = ads.length;
+  const activeAds = ads.filter((a) => !a.isFulfilled).length;
+  const closedAds = ads.filter((a) => a.isFulfilled).length;
 
   return (
     <div
@@ -45,10 +60,10 @@ export default function AdminModal({ onClose, onDeleteAd }: AdminModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto focus:outline-none"
+        className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-3xl z-10">
+        <div className="bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-3xl shrink-0">
           <h2 id={titleId} className="text-xl font-bold text-gray-900 flex items-center gap-2">
             <ShieldAlert className="w-6 h-6 text-red-600" /> Админ-панель
           </h2>
@@ -61,33 +76,104 @@ export default function AdminModal({ onClose, onDeleteAd }: AdminModalProps) {
           </button>
         </div>
 
-        <div className="p-6">
-          <p className="text-sm text-gray-500 mb-4">Всего объявлений на сайте: {ads.length}</p>
+        <div className="flex border-b border-gray-100 px-6 shrink-0 bg-gray-50">
+          <button
+            onClick={() => setActiveTab('stats')}
+            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 transition-colors ${
+              activeTab === 'stats'
+                ? 'border-indigo-600 text-indigo-600'
+                : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <FileText className="w-4 h-4" /> Статистика
+          </button>
+          <button
+            onClick={() => setActiveTab('users')}
+            className={`flex items-center gap-2 py-3 px-4 font-medium text-sm border-b-2 transition-colors ${
+              activeTab === 'users'
+                ? 'border-indigo-600 text-indigo-600'
+                : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <Users className="w-4 h-4" /> Пользователи ({totalUsers})
+          </button>
+        </div>
 
+        <div className="p-6 overflow-y-auto flex-1">
           {isLoading ? (
             <div className="flex justify-center py-10 text-gray-500">
               <Loader2 className="w-8 h-8 animate-spin" />
             </div>
+          ) : activeTab === 'stats' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="bg-blue-50 border border-blue-100 rounded-2xl p-6 flex items-center gap-4">
+                <div className="bg-blue-100 p-3 rounded-xl text-blue-600">
+                  <Users className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-sm text-blue-600 font-medium">Зарегистрировано</p>
+                  <p className="text-3xl font-bold text-blue-900">{totalUsers}</p>
+                </div>
+              </div>
+              <div className="bg-indigo-50 border border-indigo-100 rounded-2xl p-6 flex items-center gap-4">
+                <div className="bg-indigo-100 p-3 rounded-xl text-indigo-600">
+                  <FileText className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-sm text-indigo-600 font-medium">Всего объявлений</p>
+                  <p className="text-3xl font-bold text-indigo-900">{totalAds}</p>
+                </div>
+              </div>
+              <div className="bg-green-50 border border-green-100 rounded-2xl p-6 flex items-center gap-4">
+                <div className="bg-green-100 p-3 rounded-xl text-green-600">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-sm text-green-600 font-medium">Активные</p>
+                  <p className="text-3xl font-bold text-green-900">{activeAds}</p>
+                </div>
+              </div>
+              <div className="bg-gray-50 border border-gray-200 rounded-2xl p-6 flex items-center gap-4">
+                <div className="bg-gray-200 p-3 rounded-xl text-gray-600">
+                  <XCircle className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="text-sm text-gray-600 font-medium">Закрытые (найдено)</p>
+                  <p className="text-3xl font-bold text-gray-900">{closedAds}</p>
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="space-y-2">
-              {ads.map((ad) => (
+              {users.map((user) => (
                 <div
-                  key={ad.id}
+                  key={user.id}
                   className="flex items-center justify-between p-3 bg-gray-50 rounded-xl border border-gray-100"
                 >
                   <div className="flex-1 min-w-0 pr-4">
-                    <p className="font-semibold text-gray-800 truncate">{ad.title}</p>
-                    <p className="text-xs text-gray-500 truncate">
-                      {ad.category} • {ad.location} • Автор ID: {ad.authorId || 'Нет'}
-                    </p>
+                    <p className="font-semibold text-gray-800 truncate">{user.name}</p>
+                    <p className="text-xs text-gray-500 truncate">{user.email}</p>
                   </div>
-                  <button
-                    onClick={() => handleDelete(ad.id)}
-                    className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors shrink-0"
-                    title="Удалить"
-                  >
-                    <Trash2 className="w-5 h-5" />
-                  </button>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span
+                      className={`text-xs font-medium px-2 py-1 rounded-lg ${
+                        user.role === 'ADMIN'
+                          ? 'bg-red-100 text-red-800'
+                          : user.role === 'SUPPLIER'
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-green-100 text-green-800'
+                      }`}
+                    >
+                      {user.role}
+                    </span>
+                    <button
+                      onClick={() => handleToggleRole(user)}
+                      className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                      title={user.role === 'ADMIN' ? 'Разжаловать' : 'Сделать админом'}
+                    >
+                      <ShieldAlert className="w-5 h-5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

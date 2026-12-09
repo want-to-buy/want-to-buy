@@ -209,10 +209,7 @@ export default function App() {
       <AnimatePresence>
         {showAdmin && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <AdminModal
-              onClose={() => setShowAdmin(false)}
-              onDeleteAd={(id) => setAds((prev) => prev.filter((a) => a.id !== id))}
-            />
+            <AdminModal onClose={() => setShowAdmin(false)} />
           </motion.div>
         )}
       </AnimatePresence>
