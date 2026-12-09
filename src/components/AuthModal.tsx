@@ -16,6 +16,7 @@ export default function AuthModal({ onClose }: AuthModalProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [role, setRole] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
@@ -25,7 +26,7 @@ export default function AuthModal({ onClose }: AuthModalProps) {
     setIsLoading(true);
 
     const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
-    const body = isLogin ? { email, password } : { email, password, name };
+    const body = isLogin ? { email, password } : { email, password, name, role };
 
     try {
       const response = await fetch(endpoint, {
@@ -61,7 +62,7 @@ export default function AuthModal({ onClose }: AuthModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-y-auto focus:outline-none"
+        className="bg-white rounded-3xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 flex items-center justify-between border-b border-gray-100">
@@ -98,6 +99,36 @@ export default function AuthModal({ onClose }: AuthModalProps) {
                 className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
                 placeholder="Иван"
               />
+            </div>
+          )}
+
+          {!isLogin && (
+            <div className="space-y-2">
+              <span className="block text-sm font-semibold text-gray-700">Кто вы?</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRole('CUSTOMER')}
+                  className={`py-3 px-4 rounded-xl text-sm font-medium transition-all border-2 ${
+                    role === 'CUSTOMER'
+                      ? 'border-green-500 bg-green-50 text-green-700'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  🛒 Заказчик
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('SUPPLIER')}
+                  className={`py-3 px-4 rounded-xl text-sm font-medium transition-all border-2 ${
+                    role === 'SUPPLIER'
+                      ? 'border-blue-500 bg-blue-50 text-blue-700'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  📦 Поставщик
+                </button>
+              </div>
             </div>
           )}
 
