@@ -2,8 +2,8 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
-import { getJwtSecret } from './config';
-import { loginSchema, registerSchema } from './validation';
+import { getJwtSecret } from './config.js';
+import { loginSchema, registerSchema } from './validation.js';
 
 const router = Router();
 const prisma = new PrismaClient();

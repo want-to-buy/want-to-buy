@@ -3,15 +3,15 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { PrismaClient, Prisma } from '@prisma/client';
-import authRoutes from './auth';
-import { getAllowedOrigins, getPort } from './config';
-import { requireAdmin, requireAuth } from './middleware/auth';
+import authRoutes from './auth.js';
+import { getAllowedOrigins, getPort } from './config.js';
+import { requireAdmin, requireAuth } from './middleware/auth.js';
 import {
   broadcastSchema,
   createAdSchema,
   createReviewSchema,
   updateRoleSchema,
-} from './validation';
+} from './validation.js';
 
 const app = express();
 const prisma = new PrismaClient();
