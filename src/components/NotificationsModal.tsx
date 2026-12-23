@@ -17,19 +17,36 @@ export default function NotificationsModal({ onClose, onRead }: NotificationsMod
   const titleId = useId();
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     if (user) {
-      getUserNotifications(user.id).then(setNotifications).catch(console.error);
+      getUserNotifications(user.id)
+        .then((data) => {
+          setNotifications(data);
+          setLoadError(null);
+        })
+        .catch((err) => {
+          console.error(err);
+          setLoadError('Не удалось загрузить уведомления.');
+        })
+        .finally(() => setIsLoading(false));
+    } else {
+      setIsLoading(false);
     }
   }, [user]);
 
   const handleRead = async (id: string) => {
     const notif = notifications.find((n) => n.id === id);
     if (notif && !notif.isRead) {
-      await markNotificationRead(id);
-      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
-      onRead();
+      try {
+        await markNotificationRead(id);
+        setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+        onRead();
+      } catch (err) {
+        console.error('Не удалось отметить уведомление как прочитанное:', err);
+      }
     }
   };
 
@@ -60,7 +77,13 @@ export default function NotificationsModal({ onClose, onRead }: NotificationsMod
           </button>
         </div>
         <div className="p-4 overflow-y-auto space-y-2 flex-1">
-          {notifications.length === 0 ? (
+          {loadError ? (
+            <p className="text-center text-red-600 py-10" role="alert">
+              {loadError}
+            </p>
+          ) : isLoading ? (
+            <p className="text-center text-gray-500 py-10">Загрузка...</p>
+          ) : notifications.length === 0 ? (
             <p className="text-center text-gray-500 py-10">Нет новых уведомлений</p>
           ) : (
             notifications.map((n) => (

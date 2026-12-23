@@ -1,9 +1,12 @@
-import { useId } from 'react';
-import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle } from 'lucide-react';
+import { useId, useState } from 'react';
+import { X, MapPin, Clock, Wallet, Phone, CheckCircle, AlertTriangle, Send } from 'lucide-react';
 import { Ad, CATEGORY_LABELS, URGENCY_LABELS, URGENCY_COLORS } from '../types';
 import { formatDistanceToNow, format } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { useDialogA11y } from '../hooks/useDialogA11y';
+import { useAuth } from '../context/AuthContext';
+import { createReview } from '../utils/storage';
+import { StarRatingInput } from './StarRating';
 
 interface AdModalProps {
   ad: Ad;
@@ -13,9 +16,40 @@ interface AdModalProps {
 export default function AdModal({ ad, onClose }: AdModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
+  const { user } = useAuth();
+
+  const [reviewRating, setReviewRating] = useState(0);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewStatus, setReviewStatus] = useState<'idle' | 'loading' | 'success' | 'error'>(
+    'idle',
+  );
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const timeAgo = formatDistanceToNow(new Date(ad.createdAt), { addSuffix: true, locale: ru });
   const fullDate = format(new Date(ad.createdAt), 'd MMMM yyyy, HH:mm', { locale: ru });
+
+  const canReview =
+    !!user && !!ad.authorId && ad.authorId !== user.id && reviewStatus !== 'success';
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ad.authorId || reviewRating < 1) return;
+    setReviewStatus('loading');
+    setReviewError(null);
+    try {
+      await createReview({
+        rating: reviewRating,
+        comment: reviewComment,
+        targetId: ad.authorId,
+        adId: ad.id,
+      });
+      setReviewStatus('success');
+    } catch (err) {
+      console.error(err);
+      setReviewError(err instanceof Error ? err.message : 'Не удалось отправить отзыв');
+      setReviewStatus('error');
+    }
+  };
 
   return (
     <div
@@ -112,6 +146,41 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
                 </p>
               </div>
             </div>
+          )}
+
+          {canReview && (
+            <form
+              onSubmit={handleSubmitReview}
+              className="bg-yellow-50 border border-yellow-100 rounded-2xl p-4 space-y-3"
+            >
+              <p className="text-sm font-semibold text-gray-800">Оставить отзыв об авторе</p>
+              <StarRatingInput value={reviewRating} onChange={setReviewRating} />
+              <textarea
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                rows={3}
+                placeholder="Комментарий (необязательно)"
+                className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none resize-none"
+              />
+              {reviewError && (
+                <p className="text-sm text-red-600" role="alert">
+                  {reviewError}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={reviewRating < 1 || reviewStatus === 'loading'}
+                className="flex items-center gap-2 bg-indigo-600 text-white text-sm font-semibold px-4 py-2 rounded-lg hover:bg-indigo-700 transition-all disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                {reviewStatus === 'loading' ? 'Отправка...' : 'Отправить отзыв'}
+              </button>
+            </form>
+          )}
+          {reviewStatus === 'success' && (
+            <p className="text-sm text-green-700 bg-green-50 border border-green-100 rounded-xl p-3">
+              Спасибо! Ваш отзыв отправлен.
+            </p>
           )}
         </div>
       </div>

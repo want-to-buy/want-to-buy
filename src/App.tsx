@@ -22,7 +22,7 @@ type SortOption = 'newest' | 'oldest' | 'urgency';
 
 export default function App() {
   const prefersReducedMotion = useReducedMotion();
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
 
   const [ads, setAds] = useState<Ad[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -39,11 +39,19 @@ export default function App() {
   const [showAdmin, setShowAdmin] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     getAds()
-      .then((data) => setAds(data))
-      .catch((err) => console.error(err))
+      .then((data) => {
+        setAds(data);
+        setLoadError(null);
+      })
+      .catch((err) => {
+        console.error(err);
+        setLoadError('Не удалось загрузить объявления. Попробуйте обновить страницу.');
+      })
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -51,7 +59,7 @@ export default function App() {
     if (user) {
       getUserNotifications(user.id)
         .then((notifs) => setUnreadCount(notifs.filter((n) => !n.isRead).length))
-        .catch(console.error);
+        .catch((err) => console.error('Не удалось загрузить уведомления:', err));
     }
   }, [user]);
 
@@ -92,16 +100,21 @@ export default function App() {
   }, [ads, searchQuery, selectedCategory, sortBy, showFulfilled]);
 
   const handleAddAd = async (adData: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => {
+    setActionError(null);
     try {
-      const newAd = await addAd(adData, user?.id);
+      const newAd = await addAd(adData);
       setAds((prev) => [newAd, ...prev]);
       setShowForm(false);
     } catch (err) {
       console.error(err);
+      setActionError(
+        err instanceof Error ? err.message : 'Не удалось создать объявление. Попробуйте ещё раз.',
+      );
     }
   };
 
   const handleToggleFulfilled = async (id: string) => {
+    setActionError(null);
     try {
       await toggleFulfilled(id);
       setAds((prev) =>
@@ -112,18 +125,29 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
+      setActionError(err instanceof Error ? err.message : 'Не удалось изменить статус объявления.');
     }
   };
 
   const handleDelete = async (id: string) => {
+    setActionError(null);
     try {
       await deleteAd(id);
       setAds((prev) => prev.filter((ad) => ad.id !== id));
       if (selectedAd?.id === id) setSelectedAd(null);
     } catch (err) {
       console.error(err);
+      setActionError(err instanceof Error ? err.message : 'Не удалось удалить объявление.');
     }
   };
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-50 via-indigo-50/30 to-purple-50/20 text-gray-500">
+        Загрузка...
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-indigo-50/30 to-purple-50/20">
@@ -139,6 +163,29 @@ export default function App() {
         unreadCount={unreadCount}
       />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {loadError && (
+          <div
+            role="alert"
+            className="mb-4 bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100"
+          >
+            {loadError}
+          </div>
+        )}
+        {actionError && (
+          <div
+            role="alert"
+            className="mb-4 bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100 flex items-center justify-between gap-3"
+          >
+            <span>{actionError}</span>
+            <button
+              onClick={() => setActionError(null)}
+              className="text-red-500 hover:text-red-700 font-medium shrink-0"
+              aria-label="Скрыть сообщение об ошибке"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         <div className="mb-6 space-y-4">
           <CategoryFilter selected={selectedCategory} onSelect={setSelectedCategory} ads={ads} />
           <div className="flex flex-wrap items-center gap-3">

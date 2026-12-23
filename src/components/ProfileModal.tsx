@@ -27,6 +27,7 @@ export default function ProfileModal({
   const [ads, setAds] = useState<Ad[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -34,8 +35,12 @@ export default function ProfileModal({
         .then(([adsData, reviewsData]) => {
           setAds(adsData);
           setReviews(reviewsData);
+          setLoadError(null);
         })
-        .catch((err: Error) => console.error(err))
+        .catch((err: Error) => {
+          console.error(err);
+          setLoadError('Не удалось загрузить данные профиля. Попробуйте переоткрыть окно.');
+        })
         .finally(() => setIsLoading(false));
     }
   }, [user]);
@@ -107,6 +112,14 @@ export default function ProfileModal({
         </div>
 
         <div className="p-6 space-y-8">
+          {loadError && (
+            <div
+              role="alert"
+              className="bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100"
+            >
+              {loadError}
+            </div>
+          )}
           {/* Блок репутации */}
           <div className="bg-gradient-to-r from-yellow-50 to-orange-50 border border-yellow-100 rounded-2xl p-5 flex items-center justify-between">
             <div>

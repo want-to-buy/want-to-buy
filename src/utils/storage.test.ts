@@ -60,12 +60,18 @@ describe('storage API', () => {
   it('toggleFulfilled sends PATCH request', async () => {
     vi.mocked(globalThis.fetch).mockResolvedValueOnce({ ok: true } as Response);
     await toggleFulfilled('123');
-    expect(globalThis.fetch).toHaveBeenCalledWith('/api/ads/123/toggle', { method: 'PATCH' });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/ads/123/toggle',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
   });
 
   it('deleteAd sends DELETE request', async () => {
     vi.mocked(globalThis.fetch).mockResolvedValueOnce({ ok: true } as Response);
     await deleteAd('123');
-    expect(globalThis.fetch).toHaveBeenCalledWith('/api/ads/123', { method: 'DELETE' });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/ads/123',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
   });
 });

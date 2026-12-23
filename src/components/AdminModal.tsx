@@ -25,19 +25,26 @@ export default function AdminModal({ onClose }: AdminModalProps) {
   const [ads, setAds] = useState<Ad[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [roleError, setRoleError] = useState<string | null>(null);
 
   // Стейты для рассылки
   const [bcTitle, setBcTitle] = useState('');
   const [bcMessage, setBcMessage] = useState('');
   const [bcStatus, setBcStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [bcError, setBcError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([getAds(), getAllUsers()])
       .then(([adsData, usersData]) => {
         setAds(adsData);
         setUsers(usersData);
+        setLoadError(null);
       })
-      .catch((err: Error) => console.error(err))
+      .catch((err: Error) => {
+        console.error(err);
+        setLoadError('Не удалось загрузить данные админ-панели. Попробуйте переоткрыть окно.');
+      })
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -48,12 +55,13 @@ export default function AdminModal({ onClose }: AdminModalProps) {
     )
       return;
 
+    setRoleError(null);
     try {
       const updated = await updateUserRole(user.id, newRole);
       setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: updated.role } : u)));
     } catch (err) {
       console.error(err);
-      alert('Ошибка при изменении роли');
+      setRoleError(err instanceof Error ? err.message : 'Ошибка при изменении роли');
     }
   };
 
@@ -61,6 +69,7 @@ export default function AdminModal({ onClose }: AdminModalProps) {
     e.preventDefault();
     if (!bcTitle.trim() || !bcMessage.trim()) return;
     setBcStatus('loading');
+    setBcError(null);
     try {
       await sendBroadcast(bcTitle, bcMessage);
       setBcStatus('success');
@@ -69,6 +78,7 @@ export default function AdminModal({ onClose }: AdminModalProps) {
       setTimeout(() => setBcStatus('idle'), 3000);
     } catch (err) {
       console.error(err);
+      setBcError(err instanceof Error ? err.message : 'Не удалось отправить рассылку');
       setBcStatus('error');
     }
   };
@@ -127,6 +137,14 @@ export default function AdminModal({ onClose }: AdminModalProps) {
         </div>
 
         <div className="p-6 overflow-y-auto flex-1">
+          {loadError && (
+            <div
+              role="alert"
+              className="mb-4 bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100"
+            >
+              {loadError}
+            </div>
+          )}
           {isLoading ? (
             <div className="flex justify-center py-10 text-gray-500">
               <Loader2 className="w-8 h-8 animate-spin" />
@@ -172,6 +190,14 @@ export default function AdminModal({ onClose }: AdminModalProps) {
             </div>
           ) : activeTab === 'users' ? (
             <div className="space-y-2">
+              {roleError && (
+                <div
+                  role="alert"
+                  className="mb-2 bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100"
+                >
+                  {roleError}
+                </div>
+              )}
               {users.map((user) => (
                 <div
                   key={user.id}
@@ -203,6 +229,14 @@ export default function AdminModal({ onClose }: AdminModalProps) {
               <div className="bg-blue-50 text-blue-800 text-sm p-4 rounded-xl border border-blue-100">
                 Сообщение будет отправлено всем {totalUsers} зарегистрированным пользователям.
               </div>
+              {bcError && (
+                <div
+                  role="alert"
+                  className="bg-red-50 text-red-700 text-sm p-3 rounded-xl border border-red-100"
+                >
+                  {bcError}
+                </div>
+              )}
               <div>
                 <label
                   htmlFor="bc-title"

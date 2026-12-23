@@ -3,10 +3,16 @@ import { PrismaClient } from '@prisma/client';
 const prisma = new PrismaClient();
 
 async function main() {
-  const user = await prisma.user.findFirst();
+  const email = process.argv[2];
+  if (!email) {
+    console.error('❌ Укажите email пользователя: tsx prisma/make-admin.ts user@example.com');
+    process.exit(1);
+  }
+
+  const user = await prisma.user.findUnique({ where: { email } });
   if (!user) {
-    console.log('❌ Пользователей нет. Сначала зарегистрируйтесь на сайте.');
-    return;
+    console.error(`❌ Пользователь с email ${email} не найден.`);
+    process.exit(1);
   }
 
   const updatedUser = await prisma.user.update({
@@ -18,5 +24,8 @@ async function main() {
 }
 
 main()
-  .catch((e) => console.error(e))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
   .finally(() => prisma.$disconnect());
