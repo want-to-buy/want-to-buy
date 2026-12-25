@@ -14,6 +14,7 @@ import {
 } from './validation.js';
 
 const app = express();
+app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
 const PORT = getPort();
 const allowedOrigins = getAllowedOrigins();
