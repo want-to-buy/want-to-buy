@@ -304,7 +304,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });
 
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 
