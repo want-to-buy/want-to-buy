@@ -111,15 +111,11 @@ gpg --homedir /root/wtb-recovery-gnupg --import /path/to/wtb-backup-secret.asc
 gpg --homedir /root/wtb-recovery-gnupg --list-secret-keys --fingerprint
 ```
 
-Проверить SHA-256:
+Перейти в каталог, куда скопированы `wtb-security.tar.gz.gpg` и `SHA256SUMS`, затем проверить контрольную сумму и расшифровать архив:
 
 ```bash
+cd /path/to/security-backup
 sha256sum -c SHA256SUMS
-```
-
-Расшифровать:
-
-```bash
 gpg --homedir /root/wtb-recovery-gnupg --output /root/wtb-security.tar.gz --decrypt wtb-security.tar.gz.gpg
 ```
 
@@ -178,21 +174,18 @@ CREATE DATABASE want_to_buy OWNER wtb_user;
 \q
 ```
 
-Извлечь архив базы:
+Создать отдельный каталог и извлечь в него полученный с резервного хранилища архив базы:
 
 ```bash
-tar -xf backup-20261227T102027Z.tar
+install -d -m 700 /root/wtb-db-staging
+tar -xf /path/to/backup-20261227T102027Z.tar -C /root/wtb-db-staging
+cd /root/wtb-db-staging
 ```
 
-Проверить зашифрованный дамп:
+Проверить зашифрованный дамп и расшифровать его:
 
 ```bash
 sha256sum -c SHA256SUMS.encrypted
-```
-
-Расшифровать:
-
-```bash
 gpg --homedir /root/wtb-recovery-gnupg --output want_to_buy.dump --decrypt want_to_buy.dump.gpg
 ```
 
@@ -343,7 +336,7 @@ sudo -u deploy npm run build
 
 ## 8. Восстановление PM2
 
-Проверить ecosystem.config.cjs.
+Перед запуском проверить `ecosystem.config.cjs` и пути в нём. Сначала проверить, не существует ли уже процесс `wtb-api`.
 
 Запустить приложение из сохранённого ecosystem-файла (он присутствует в security-архиве; перед запуском проверить его содержимое и пути):
 
