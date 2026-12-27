@@ -2,7 +2,7 @@
 
 # Аварийное восстановление проекта «Хочу купить»
 
-**Версия:** 1.0.1  
+**Версия:** 1.0.1 (проверенная редакция)  
 **Дата:** 27.12.2026  
 **Статус:** Подготовлен, полное восстановление на чистом VPS ещё не испытано.
 
@@ -123,10 +123,22 @@ sha256sum -c SHA256SUMS
 gpg --homedir /root/wtb-recovery-gnupg --output /root/wtb-security.tar.gz --decrypt wtb-security.tar.gz.gpg
 ```
 
-Проверить архив:
+Проверить архив и распаковать его только во временный каталог. Не распаковывать сразу в корень работающей системы:
 
 ```bash
 tar -tzf /root/wtb-security.tar.gz
+install -d -m 700 /root/wtb-security-staging
+tar -xzf /root/wtb-security.tar.gz -C /root/wtb-security-staging
+```
+
+В архиве пути начинаются с `etc/` и `home/`. Сначала изучить содержимое. Конфигурации SSH, sudoers, Nginx и UFW переносить выборочно после проверки; для sudoers использовать `visudo -cf`, для SSH — `sshd -t`, для Nginx — `nginx -t`. Не перезаписывать конфигурацию целиком без проверки.
+
+Пример восстановления секретного файла приложения после клонирования репозитория:
+
+```bash
+install -o deploy -g deploy -m 600 \\
+  /root/wtb-security-staging/home/deploy/want-to-buy/server/.env \\
+  /home/deploy/want-to-buy/server/.env
 ```
 
 Контрольная точка:
@@ -191,10 +203,18 @@ sha256sum -c SHA256SUMS
 pg_restore --list want_to_buy.dump
 ```
 
+Важно: в исходной конфигурации каталоги резервных копий закрыты для пользователя `postgres`. Поэтому перед проверкой и восстановлением скопировать дамп в отдельный каталог, доступный только PostgreSQL:
+
+```bash
+install -d -o postgres -g postgres -m 700 /var/tmp/wtb-restore
+install -o postgres -g postgres -m 600 want_to_buy.dump /var/tmp/wtb-restore/want_to_buy.dump
+sudo -u postgres pg_restore --list /var/tmp/wtb-restore/want_to_buy.dump
+```
+
 Восстановить:
 
 ```bash
-sudo -u postgres pg_restore --exit-on-error --no-owner --no-privileges -d want_to_buy want_to_buy.dump
+sudo -u postgres pg_restore --exit-on-error --no-owner --no-privileges -d want_to_buy /var/tmp/wtb-restore/want_to_buy.dump
 ```
 
 Предоставить права:
@@ -262,7 +282,7 @@ git log -5 --oneline
 
 Выбрать проверенный коммит, соответствующий резервной копии.
 
-Установить Node.js 22.x из проверенного источника.
+Установить Node.js 22.x из проверенного источника (на исходном сервере использовались Node.js 22.24.0 и npm 10.9.9). Проверить фактические версии:
 
 ```bash
 node --version
@@ -283,20 +303,33 @@ cd /home/deploy/want-to-buy/server
 sudo -u deploy npm ci
 ```
 
+Восстановить `.env` из временно распакованного security-архива и проверить его права. Перед запуском Prisma убедиться, что `DATABASE_URL` указывает на восстановленную базу и что файл не выводится в терминал:
+
+```bash
+install -o deploy -g deploy -m 600 \\
+  /root/wtb-security-staging/home/deploy/want-to-buy/server/.env \\
+  /home/deploy/want-to-buy/server/.env
+```
+
 Prisma:
 
 ```bash
+cd /home/deploy/want-to-buy/server
 sudo -u deploy npx prisma generate
 ```
 
-Восстановить `.env` и проверить его права:
+Сборка frontend и backend:
 
 ```bash
-chown deploy:deploy /home/deploy/want-to-buy/server/.env
-chmod 600 /home/deploy/want-to-buy/server/.env
+cd /home/deploy/want-to-buy
+sudo -u deploy npm run build
+cd /home/deploy/want-to-buy/server
+sudo -u deploy npm run build
 ```
 
-Сборку выполнять по фактическим scripts из package.json.
+Проверить результат: `dist/` backend должен содержать `index.js`, а frontend build должен завершиться без ошибок.
+
+
 
 Не выполнять разрушительные миграции и команды сброса базы.
 
@@ -312,11 +345,18 @@ chmod 600 /home/deploy/want-to-buy/server/.env
 
 Проверить ecosystem.config.cjs.
 
-Запустить приложение:
+Запустить приложение из сохранённого ecosystem-файла (он присутствует в security-архиве; перед запуском проверить его содержимое и пути):
 
 ```bash
+install -o deploy -g deploy -m 644 \\
+  /root/wtb-security-staging/home/deploy/want-to-buy/server/ecosystem.config.cjs \\
+  /home/deploy/want-to-buy/server/ecosystem.config.cjs
+cd /home/deploy/want-to-buy/server
+sudo -u deploy env PM2_HOME=/home/deploy/.pm2 pm2 start ecosystem.config.cjs
 sudo -u deploy env PM2_HOME=/home/deploy/.pm2 pm2 status
 ```
+
+Если процесс уже существует, не запускать второй экземпляр: сначала проверить `pm2 status`, затем при необходимости выполнить `pm2 restart wtb-api`.
 
 Проверить логи:
 
@@ -507,4 +547,4 @@ journalctl -u wtb-backup.service -n 40 --no-pager
 | Версия | Дата | Изменение |
 |---|---|---|
 | 1.0 | 27.12.2026 | Первичная инструкция |
-| 1.0.1 | 27.12.2026 | Исправлена ошибка оформления в конце документа |
+| 1.0.1 | 27.12.2026 | Исправлена ошибка оформления; уточнены восстановление архива, права доступа PostgreSQL, сборка и запуск PM2 |
