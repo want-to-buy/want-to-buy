@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -17,6 +18,11 @@ const app = express();
 app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
 const PORT = getPort();
+// The normal entry point must never advertise a test database based on env alone.
+const isE2E =
+  process.env.NODE_ENV === 'test' &&
+  process.env.WTB_E2E === '1' &&
+  process.argv[1] === fileURLToPath(new URL('../e2e-api.mjs', import.meta.url));
 const allowedOrigins = getAllowedOrigins();
 
 app.disable('x-powered-by');
@@ -45,6 +51,7 @@ const authLimiter = rateLimit({
 app.use('/api/auth', authLimiter, authRoutes);
 
 app.get('/api/health', (req, res) => {
+  if (isE2E) res.set('X-WTB-E2E', 'sqlite');
   res.json({ status: 'ok', message: 'API is running' });
 });
 
@@ -305,8 +312,9 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });
 
-const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`🚀 Server running on http://localhost:${PORT}`);
+const host = isE2E ? '127.0.0.2' : '127.0.0.1';
+const server = app.listen(PORT, host, () => {
+  console.log(`🚀 Server running on http://${host}:${PORT}`);
 });
 
 server.on('error', (err: NodeJS.ErrnoException) => {

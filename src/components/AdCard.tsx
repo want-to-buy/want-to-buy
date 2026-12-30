@@ -14,7 +14,8 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
   const timeAgo = formatDistanceToNow(new Date(ad.createdAt), { addSuffix: true, locale: ru });
 
   return (
-    <div
+    <article
+      data-ad-id={ad.id}
       className={`group bg-white rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border border-gray-100 hover:border-indigo-200 overflow-hidden ${ad.isFulfilled ? 'opacity-70' : ''}`}
     >
       <div className="p-5">
@@ -83,6 +84,6 @@ export default function AdCard({ ad, onView, onToggleFulfilled, onDelete }: AdCa
           </button>
         </div>
       </div>
-    </div>
+    </article>
   );
 }

@@ -65,6 +65,10 @@ blob-report/
 # Server
 server/prisma/dev.db
 server/prisma/dev.db-journal
+server/prisma/e2e-test.db
+server/prisma/e2e-test.db-journal
+server/prisma/e2e-test.db-wal
+server/prisma/e2e-test.db-shm
 server/.env
 
 # Локальная dev-альтернатива на SQLite (для тестирования без PostgreSQL)
