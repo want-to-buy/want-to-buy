@@ -2,9 +2,12 @@ name: E2E
 
 on:
   push:
-    branches: [main]
+    branches: [main, audit/local-baseline]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: e2e-${{ github.ref }}

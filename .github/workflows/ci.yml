@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, audit/local-baseline]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '>=22.22.2 <23'
           cache: npm
 
       - name: Install dependencies
@@ -42,4 +45,35 @@ jobs:
         run: npm test
 
       - name: Build
+        run: npm run build
+
+  backend:
+    name: Generate PostgreSQL client and build API
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.22.2 <23'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install API dependencies
+        working-directory: server
+        run: npm ci
+        env:
+          PRISMA_SKIP_POSTINSTALL_GENERATE: '1'
+
+      - name: Generate PostgreSQL Prisma Client
+        working-directory: server
+        run: ./node_modules/.bin/prisma generate --schema prisma/schema.prisma
+        env:
+          DATABASE_URL: 'postgresql://127.0.0.1:1/ci_placeholder'
+          PRISMA_GENERATE_SKIP_AUTOINSTALL: '1'
+
+      - name: Build API
+        working-directory: server
         run: npm run build
