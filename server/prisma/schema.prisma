@@ -19,6 +19,7 @@ model User {
   reviewsWritten  Review[] @relation("ReviewsAuthor")
   reviewsReceived Review[] @relation("ReviewsTarget")
   notifications   Notification[]
+  sessions        Session[]
 }
 
 model Ad {
@@ -64,4 +65,17 @@ model Notification {
   
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Session {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique
+  userId    String
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
 }

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  existsSync,
+  readdirSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -123,13 +132,15 @@ try {
   container = cid;
   const address = docker(['port', container, '5432/tcp']);
   assert.match(address, /^127\.0\.0\.1:\d+$/);
-  function connection(role, password) {
-    const url = mask('postgresql://' + role + ':' + password + '@' + address + '/' + database);
+  const clean = 'wtb_clean_' + id;
+  function connection(role, password, target = database) {
+    assert.ok(target === database || target === clean);
+    const url = mask('postgresql://' + role + ':' + password + '@' + address + '/' + target);
     const parsed = new URL(url);
     assert.ok(
       parsed.hostname === '127.0.0.1' &&
         Number(parsed.port) > 1024 &&
-        parsed.pathname === '/' + database &&
+        parsed.pathname === '/' + target &&
         parsed.username === role &&
         !parsed.search,
     );
@@ -137,7 +148,7 @@ try {
   }
   const ddlUrl = connection(migrator, ddlPassword);
   const appUrl = connection(app, appPassword);
-  const sql = (input) =>
+  const sql = (input, target = database) =>
     docker(
       [
         'exec',
@@ -147,7 +158,7 @@ try {
         '-U',
         bootstrap,
         '-d',
-        database,
+        target,
         '-AtX',
         '-v',
         'ON_ERROR_STOP=1',
@@ -189,15 +200,18 @@ try {
     await ddl.$disconnect();
   }
   console.log('PostgreSQL 18.7: verified empty private container');
-  const migrate = (...args) => {
-    interrupted.signal.throwIfAborted();
-    execFileSync('./node_modules/.bin/prisma', ['migrate', ...args], {
-      stdio: 'inherit',
-      env: { ...env, DATABASE_URL: ddlUrl },
-      timeout: 60000,
-      killSignal: 'SIGKILL',
-    });
-  };
+  const migrationRunner =
+    (url) =>
+    (...args) => {
+      interrupted.signal.throwIfAborted();
+      execFileSync('./node_modules/.bin/prisma', ['migrate', ...args], {
+        stdio: 'inherit',
+        env: { ...env, DATABASE_URL: url },
+        timeout: 60000,
+        killSignal: 'SIGKILL',
+      });
+    };
+  const migrate = migrationRunner(ddlUrl);
   // 0_init starts with CREATE SCHEMA IF NOT EXISTS, which checks database CREATE.
   const canCreate = `SELECT datname FROM pg_database WHERE has_database_privilege('${migrator}', oid, 'CREATE')`;
   sql(`GRANT CREATE ON DATABASE ${database} TO ${migrator};`);
@@ -212,7 +226,38 @@ try {
       't',
     );
     console.log('Restricted migrator: database CREATE limited to the test database');
+    // Deploy the real baseline first, without modifying the checkout.
+    const stage = mkdtempSync(join(tmpdir(), 'wtb-baseline-'));
+    try {
+      const schema = join(stage, 'schema.prisma');
+      copyFileSync('prisma/schema.prisma', schema);
+      mkdirSync(join(stage, 'migrations', '0_init'), { recursive: true });
+      for (const file of ['migration_lock.toml', '0_init/migration.sql']) {
+        copyFileSync(join('prisma/migrations', file), join(stage, 'migrations', file));
+      }
+      migrate('deploy', '--schema', schema);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+    assert.equal(sql('SELECT to_regclass(\'public."Session"\') IS NULL'), 't');
+    sql(`SET ROLE ${migrator};
+      INSERT INTO "User" (id,email,"passwordHash",name,role) VALUES
+        ('fixture','fixture@example.invalid','disabled','Fixture','CUSTOMER'),
+        ('other','other@example.invalid','disabled','Other','CUSTOMER');
+      INSERT INTO "Ad" (id,title,description,category,budget,contact,location,urgency,"authorId")
+        VALUES ('ad','test','test','test','0','test','test','test','fixture');
+      INSERT INTO "Review" (id,rating,"authorId","targetId","adId")
+        VALUES ('review',5,'other','fixture','ad');
+      INSERT INTO "Notification" (id,title,message,"userId")
+        VALUES ('notice','test','test','fixture');`);
+    const snapshot = () =>
+      ['User', 'Ad', 'Review', 'Notification'].map((table) =>
+        sql(`SELECT json_agg(t ORDER BY id) FROM "${table}" t`),
+      );
+    const before = snapshot();
     migrate('deploy');
+    assert.deepEqual(snapshot(), before);
+    console.log('Baseline application rows preserved');
     migrate('status');
     migrate(
       'diff',
@@ -227,22 +272,61 @@ try {
     assert.equal(sql(canCreate), '');
     console.log('Migrator database CREATE revoked');
   }
-  const history = sql(
-    'SELECT migration_name,checksum,finished_at IS NOT NULL,rolled_back_at IS NULL,applied_steps_count > 0 FROM _prisma_migrations ORDER BY started_at, migration_name',
-  );
+  const historyQuery =
+    'SELECT migration_name,checksum,finished_at IS NOT NULL,rolled_back_at IS NULL,applied_steps_count > 0 FROM _prisma_migrations ORDER BY started_at, migration_name';
+  const history = sql(historyQuery);
   assert.deepEqual(
     history.split('\n'),
     migrations.map(([name, hash]) => name + '|' + hash + '|t|t|t'),
   );
   assert.equal(
     sql(
-      "SELECT count(*) >= 5 AND bool_and(convalidated) FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace",
+      "SELECT count(*) >= 6 AND bool_and(convalidated) FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace",
     ),
     't',
   );
   console.log('Migration history, checksums, drift and validated FKs OK');
 
+  // Independent clean install in the same disposable container.
+  sql(`CREATE DATABASE ${clean};`);
+  const cleanSql = (input) => sql(input, clean);
+  cleanSql(`REVOKE ALL ON DATABASE ${clean} FROM PUBLIC;
+    GRANT CONNECT, CREATE ON DATABASE ${clean} TO ${migrator};
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE, CREATE ON SCHEMA public TO ${migrator};`);
+  const cleanUrl = connection(migrator, ddlPassword, clean);
+  const fresh = new PrismaClient({ datasourceUrl: cleanUrl });
+  try {
+    assert.equal(sql(canCreate), clean);
+    assert.deepEqual(await fresh.$queryRawUnsafe(probe), [
+      { db: clean, usr: migrator, ver: '180007', tables: 0 },
+    ]);
+    const install = migrationRunner(cleanUrl);
+    install('deploy');
+    install('status');
+    install(
+      'diff',
+      '--from-schema-datasource',
+      'prisma/schema.prisma',
+      '--to-schema-datamodel',
+      'prisma/schema.prisma',
+      '--exit-code',
+    );
+    assert.equal(cleanSql(historyQuery), history);
+    assert.equal(
+      cleanSql(`SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal
+      AND tgenabled='O' AND tgname IN ('revoke_sessions_on_role_change','prevent_session_revocation_change')`),
+      '2',
+    );
+    console.log('Clean install: history, checksums, triggers and drift OK');
+  } finally {
+    cleanSql(`REVOKE CREATE ON DATABASE ${clean} FROM ${migrator};`);
+    assert.equal(sql(canCreate), '');
+    await fresh.$disconnect();
+  }
+
   sql(`GRANT SELECT,INSERT,UPDATE,DELETE ON "User","Ad","Review","Notification" TO ${app};`);
+  sql(`GRANT SELECT, INSERT, UPDATE ("revokedAt") ON public."Session" TO ${app};`);
   db = new PrismaClient({ datasourceUrl: appUrl });
   const [role] = await db.$queryRaw`SELECT current_user::text AS name,
     rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls
@@ -251,6 +335,104 @@ try {
     OR has_table_privilege('_prisma_migrations','UPDATE') AS elevated
     FROM pg_roles WHERE rolname=current_user`;
   assert.deepEqual(role, { name: app, elevated: false });
+  const [permissions] = await db.$queryRaw`SELECT
+    has_table_privilege('public."Session"', 'SELECT') AND
+    has_table_privilege('public."Session"', 'INSERT') AS readable,
+    has_table_privilege('public."Session"', 'DELETE, TRUNCATE, UPDATE, REFERENCES, TRIGGER') AS elevated,
+    ARRAY(SELECT column_name::text FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='Session'
+      AND has_column_privilege('public."Session"', column_name, 'UPDATE')) AS writable`;
+  assert.deepEqual(permissions, { readable: true, elevated: false, writable: ['revokedAt'] });
+  assert.equal(
+    sql(`SELECT NOT p.prosecdef AND t.tgenabled='O'
+    FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE t.tgrelid='public."User"'::regclass AND t.tgname='revoke_sessions_on_role_change'`),
+    't',
+  );
+  const fixture = { id: 'fixture' };
+  const sessionData = (userId) => ({
+    userId,
+    tokenHash: createHash('sha256').update(randomBytes(32)).digest('hex'),
+    expiresAt: new Date(Date.now() + 7 * 86400000),
+  });
+  const original = sessionData(fixture.id);
+  const past = new Date('2020-01-01T00:00:00Z');
+  await db.session.createMany({
+    data: [
+      original,
+      sessionData(fixture.id),
+      { ...sessionData(fixture.id), revokedAt: past },
+      sessionData('other'),
+    ],
+  });
+  await assert.rejects(db.session.create({ data: original }), { code: 'P2002' });
+  await assert.rejects(db.session.create({ data: sessionData('missing') }), { code: 'P2003' });
+  const sessions = (client) => client.session.findMany({ orderBy: { id: 'asc' } });
+  const initial = await sessions(db);
+  await db.user.update({ where: fixture, data: { name: 'Changed' } });
+  await db.user.update({ where: fixture, data: { role: 'CUSTOMER' } });
+  assert.deepEqual(await sessions(db), initial);
+  const promote = (client) => client.user.update({ where: fixture, data: { role: 'ADMIN' } });
+  const verifyRevocation = (rows) => {
+    assert.equal(rows.length, 4);
+    for (const [i, row] of rows.entries()) {
+      if (initial[i].userId !== fixture.id || initial[i].revokedAt)
+        assert.deepEqual(row, initial[i]);
+      else {
+        assert.ok(row.revokedAt instanceof Date);
+        assert.deepEqual({ ...row, revokedAt: null }, initial[i]);
+      }
+    }
+  };
+  const rollback = new Error('Intentional session rollback');
+  await assert.rejects(
+    db.$transaction(async (tx) => {
+      await promote(tx);
+      verifyRevocation(await sessions(tx));
+      throw rollback;
+    }),
+    (error) => error === rollback,
+  );
+  assert.equal((await db.user.findUniqueOrThrow({ where: fixture })).role, 'CUSTOMER');
+  assert.deepEqual(await sessions(db), initial);
+  await promote(db);
+  const promoted = await sessions(db);
+  verifyRevocation(promoted);
+  const adminSession = await db.session.create({ data: sessionData(fixture.id) });
+  await db.user.update({ where: fixture, data: { role: 'CUSTOMER' } });
+  assert.ok((await db.session.findUniqueOrThrow({ where: { id: adminSession.id } })).revokedAt);
+  assert.deepEqual(
+    (await sessions(db)).filter((row) => row.id !== adminSession.id),
+    promoted,
+  );
+  await db.ad.delete({ where: { id: 'ad' } });
+  await db.user.delete({ where: fixture });
+  assert.equal(await db.session.count(), 1);
+  assert.equal(
+    sql(`SELECT NOT p.prosecdef AND t.tgenabled='O'
+    FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE t.tgrelid='public."Session"'::regclass AND t.tgname='prevent_session_revocation_change'`),
+    't',
+  );
+  const immutable = await db.session.create({ data: sessionData('other') });
+  const setRevocation = (value) => db.$executeRaw`UPDATE public."Session"
+    SET "revokedAt" = ${value}::timestamp WHERE id = ${immutable.id}`;
+  assert.equal(await setRevocation(past), 1);
+  assert.equal(await setRevocation(past), 1);
+  for (const value of [null, new Date(past.getTime() + 1000)]) {
+    await assert.rejects(
+      setRevocation(value),
+      (error) => error.code === 'P2010' && error.meta?.code === '23514',
+    );
+    assert.deepEqual(await db.session.findUniqueOrThrow({ where: { id: immutable.id } }), {
+      ...immutable,
+      revokedAt: past,
+    });
+  }
+  await db.user.delete({ where: { id: 'other' } });
+  console.log('First and identical revocations accepted; clearing and replacing rejected');
+  assert.equal(await db.session.count(), 0);
+  console.log('Session grants, unique hash, FK, CASCADE, role round trip and rollback OK');
   const base = 'http://127.0.0.1:31917/api';
   interrupted.signal.throwIfAborted();
   const apiEnv = {
