@@ -1,0 +1,61 @@
+name: Prisma security
+on:
+  push:
+    branches: [test/prisma-security]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, overrides]
+    env:
+      HUSKY: '0'
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.22.2 <23'
+      - name: Check reference and prepare isolated dependency tree
+        working-directory: server
+        run: |
+          node --version
+          npm --version
+          node ../.github/scripts/tree.mjs
+      - name: Standard clean installs
+        run: |
+          npm ci
+          cd server
+          npm ci
+          npm ls --all > /dev/null
+          npm ls prisma @prisma/client @prisma/config effect deepmerge-ts
+      - name: Audit both dependency scopes
+        working-directory: server
+        run: node ../.github/scripts/tree.mjs audit
+      - name: Generate client and build API
+        working-directory: server
+        run: |
+          ./node_modules/.bin/prisma generate
+          npm run build
+      - name: PostgreSQL 18.7 migrations, drift and integration
+        working-directory: server
+        run: node ci/postgres.mjs
+      - name: TypeScript, Vitest and frontend build
+        if: ${{ !cancelled() }}
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+      - name: SQLite Playwright
+        if: ${{ !cancelled() }}
+        run: |
+          ./node_modules/.bin/playwright install --with-deps chromium
+          npm run test:e2e
