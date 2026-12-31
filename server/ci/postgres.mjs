@@ -433,6 +433,17 @@ try {
   console.log('First and identical revocations accepted; clearing and replacing rejected');
   assert.equal(await db.session.count(), 0);
   console.log('Session grants, unique hash, FK, CASCADE, role round trip and rollback OK');
+  // Only after the disposable DB, API grants and trigger checks have passed.
+  const { runSessionTests } = await import('./session-tests.mjs');
+  const { runSessionRaces } = await import('./session-races.mjs');
+  await runSessionTests(db);
+  const firstClient = new PrismaClient({ datasourceUrl: appUrl });
+  const secondClient = new PrismaClient({ datasourceUrl: appUrl });
+  try {
+    await runSessionRaces(db, firstClient, secondClient);
+  } finally {
+    await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()]);
+  }
   const base = 'http://127.0.0.1:31917/api';
   interrupted.signal.throwIfAborted();
   const apiEnv = {
