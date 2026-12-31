@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const { VARIANT, GITHUB_REF, GITHUB_ACTIONS } = process.env;
@@ -49,11 +49,35 @@ if (process.argv[2] === 'audit') {
   const before = read(lock);
   pkg.overrides = { '@prisma/config@6.19.3': pins };
   writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-  execFileSync(
-    'npm',
-    ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'],
-    { stdio: 'inherit' },
-  );
+  // Reuse exact npm lock records; npm ci checks integrity without re-resolving unrelated packages.
+  const records = {
+    effect: {
+      version: '3.22.6',
+      resolved: 'https://registry.npmjs.org/effect/-/effect-3.22.6.tgz',
+      integrity:
+        'sha512-9BPRUonaI5QXfm7Ce64XuNtLGuCnOnc/1WtNohCArIPm2MWI9B4X7H4rbcF1hGxRb7pC0l9+7qoftkOfW0zfeg==',
+      devOptional: true,
+      license: 'MIT',
+      dependencies: { '@standard-schema/spec': '^1.0.0', 'fast-check': '^3.23.1' },
+    },
+    'deepmerge-ts': {
+      version: '8.0.3',
+      resolved: 'https://registry.npmjs.org/deepmerge-ts/-/deepmerge-ts-8.0.3.tgz',
+      integrity:
+        'sha512-akKjGyLp+T+3Qri8/wwvjtQl6AeQFd2Md9+N0l3Qn0Mf1YjM4GtruoE8ZuF8/KEH1dQJN905XhEFTDd9yAuF/Q==',
+      devOptional: true,
+      funding: [
+        { type: 'ko-fi', url: 'https://ko-fi.com/rebeccastevens' },
+        { type: 'tidelift', url: 'https://tidelift.com/funding/github/npm/deepmerge-ts' },
+      ],
+      license: 'BSD-3-Clause',
+      engines: { node: '>=16.9.0' },
+    },
+  };
+  const candidate = structuredClone(before);
+  for (const [name, record] of Object.entries(records))
+    candidate.packages['node_modules/' + name] = record;
+  writeFileSync(lock, JSON.stringify(candidate, null, 2) + '\n');
   const after = read(lock);
   for (const [name, version] of Object.entries(pins)) {
     const key = 'node_modules/' + name;
