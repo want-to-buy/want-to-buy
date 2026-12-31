@@ -29,5 +29,11 @@
     "prisma": "^6.19.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@prisma/config@6.19.3": {
+      "effect": "3.22.6",
+      "deepmerge-ts": "8.0.3"
+    }
   }
 }
