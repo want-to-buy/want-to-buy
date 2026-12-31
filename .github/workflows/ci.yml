@@ -77,3 +77,50 @@ jobs:
       - name: Build API
         working-directory: server
         run: npm run build
+
+  postgres:
+    name: PostgreSQL integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    env:
+      CHECKPOINT_DISABLE: '1'
+      PRISMA_GENERATE_SKIP_AUTOINSTALL: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.22.2 <23'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Check isolation before installing dependencies
+        run: node ci/postgres.mjs --preflight
+
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Generate PostgreSQL client and build API
+        run: |
+          ./node_modules/.bin/prisma generate --schema prisma/schema.prisma
+          npm run build
+
+      - name: Verify migrations and exercise API on PostgreSQL 18.7
+        timeout-minutes: 8
+        run: node ci/postgres.mjs
+
+      - name: Remove this job's container if interrupted
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          file="wtb-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.cid"
+          [[ -s "$file" ]] || exit 0
+          cid=$(cat "$file")
+          [[ "$cid" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          owned=$(docker --host=unix:///var/run/docker.sock ps -aq --no-trunc --filter "id=$cid" --filter "label=wtb.ci=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          if [[ "$owned" == "$cid" ]]; then docker --host=unix:///var/run/docker.sock rm -fv "$cid"; fi
