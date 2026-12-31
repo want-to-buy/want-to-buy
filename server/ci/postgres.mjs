@@ -198,16 +198,35 @@ try {
       killSignal: 'SIGKILL',
     });
   };
-  migrate('deploy');
-  migrate('status');
-  migrate(
-    'diff',
-    '--from-schema-datasource',
-    'prisma/schema.prisma',
-    '--to-schema-datamodel',
-    'prisma/schema.prisma',
-    '--exit-code',
-  );
+  // 0_init starts with CREATE SCHEMA IF NOT EXISTS, which checks database CREATE.
+  const canCreate = `SELECT datname FROM pg_database WHERE has_database_privilege('${migrator}', oid, 'CREATE')`;
+  sql(`GRANT CREATE ON DATABASE ${database} TO ${migrator};`);
+  try {
+    assert.equal(sql(canCreate), database);
+    assert.equal(
+      sql(`SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)
+        AND has_database_privilege(rolname, current_database(), 'CONNECT')
+        AND has_schema_privilege(rolname, 'public', 'USAGE')
+        AND has_schema_privilege(rolname, 'public', 'CREATE')
+      FROM pg_roles WHERE rolname='${migrator}'`),
+      't',
+    );
+    console.log('Restricted migrator: database CREATE limited to the test database');
+    migrate('deploy');
+    migrate('status');
+    migrate(
+      'diff',
+      '--from-schema-datasource',
+      'prisma/schema.prisma',
+      '--to-schema-datamodel',
+      'prisma/schema.prisma',
+      '--exit-code',
+    );
+  } finally {
+    sql(`REVOKE CREATE ON DATABASE ${database} FROM ${migrator};`);
+    assert.equal(sql(canCreate), '');
+    console.log('Migrator database CREATE revoked');
+  }
   const history = sql(
     'SELECT migration_name,checksum,finished_at IS NOT NULL,rolled_back_at IS NULL,applied_steps_count > 0 FROM _prisma_migrations ORDER BY started_at, migration_name',
   );
@@ -227,22 +246,31 @@ try {
   db = new PrismaClient({ datasourceUrl: appUrl });
   const [role] = await db.$queryRaw`SELECT current_user::text AS name,
     rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls
+    OR has_database_privilege(current_database(),'CREATE')
     OR has_schema_privilege('public','CREATE')
     OR has_table_privilege('_prisma_migrations','UPDATE') AS elevated
     FROM pg_roles WHERE rolname=current_user`;
   assert.deepEqual(role, { name: app, elevated: false });
   const base = 'http://127.0.0.1:31917/api';
   interrupted.signal.throwIfAborted();
-  api = spawn(process.execPath, ['dist/index.js'], {
-    stdio: 'inherit',
-    env: {
-      PATH: env.PATH,
-      PORT: '31917',
-      NODE_ENV: 'test',
-      JWT_SECRET: secret(),
-      DATABASE_URL: appUrl,
-    },
-  });
+  const apiEnv = {
+    PATH: env.PATH,
+    PORT: '31917',
+    NODE_ENV: 'test',
+    JWT_SECRET: secret(),
+    DATABASE_URL: appUrl,
+  };
+  assert.ok(
+    Object.values(apiEnv).every(
+      (value) =>
+        !value.includes(bootstrap) &&
+        !value.includes(bootstrapPassword) &&
+        !value.includes(ddlPassword),
+    ),
+    'Privileged credentials in API environment',
+  );
+  console.log('Restricted API role verified; no bootstrap or migration credentials');
+  api = spawn(process.execPath, ['dist/index.js'], { stdio: 'inherit', env: apiEnv });
   await ready(
     async () => {
       assert.ok(api.exitCode === null && api.signalCode === null, 'API exited before readiness');
@@ -358,7 +386,10 @@ try {
     try {
       await db?.$disconnect();
     } finally {
-      if (container) docker(['rm', '-fv', container]);
+      if (container) {
+        docker(['rm', '-fv', container]);
+        console.log('Test container removed');
+      }
     }
   }
 }
