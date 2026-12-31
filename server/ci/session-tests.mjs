@@ -21,6 +21,39 @@ export async function runSessionTests(db, mode = 'postgresql') {
   try {
     assert.ok(!(await service.verifyCredentials(email, 'wrong')));
     assert.ok(!(await service.createSession({ id, passwordHash, role: 'CUSTOMER' })));
+    // Advance monotonic time without delaying CI. Test both sides of the row lock.
+    let now = 100;
+    const monotonic = mock.method(performance, 'now', () => now);
+    try {
+      const expired = await verify();
+      now += 60000;
+      assert.ok((await service.createSession(expired)) === null);
+      const slow = createSessionService(
+        {
+          user: db.user,
+          $transaction: (fn) =>
+            db.$transaction((tx) => {
+              const delayed = async (result) => {
+                const value = await result;
+                now += 60000;
+                return value;
+              };
+              return fn({
+                $queryRaw: (...args) => delayed(tx.$queryRaw(...args)),
+                user: { findUnique: (args) => delayed(tx.user.findUnique(args)) },
+                session: tx.session,
+              });
+            }),
+        },
+        mode,
+      );
+      const waiting = await slow.verifyCredentials(email, password);
+      assert.ok((await slow.createSession(waiting)) === null);
+      assert.ok((await slow.createSession(waiting)) === null);
+      assert.equal(await db.session.count({ where: { userId: id } }), 0);
+    } finally {
+      monotonic.mock.restore();
+    }
     const proof = await verify();
     const a = await service.createSession(proof);
     assert.ok(!(await service.createSession(proof)));
@@ -116,6 +149,13 @@ export async function runSessionTests(db, mode = 'postgresql') {
     assert.equal(await count(), 4);
     await assert.rejects(failing.revokeAllSessions(id), fails);
     assert.ok(await service.validateSession(live.token));
+    const rollbackEmail = randomUUID() + '@example.invalid';
+    await assert.rejects(
+      failing.register({ email: rollbackEmail, name: 'Rollback', password }),
+      fails,
+    );
+    assert.equal(await db.user.count({ where: { email: rollbackEmail } }), 0);
+    console.log('Proof TTL before and after lock and registration rollback OK');
     const removed = await verify();
     await db.user.delete({ where });
     await invalid(live.token);

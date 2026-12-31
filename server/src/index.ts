@@ -5,7 +5,8 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { PrismaClient, Prisma } from '@prisma/client';
 import authRoutes from './auth.js';
-import { getAllowedOrigins, getPort } from './config.js';
+import { createSessionHttp, sessionErrors } from './middleware/session.js';
+import { getAllowedOrigins, getPort, getSessionProfile } from './config.js';
 import { createRequireAuth, requireAdmin } from './middleware/auth.js';
 import {
   broadcastSchema,
@@ -17,7 +18,7 @@ import {
 const app = express();
 app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
-const requireAuth = createRequireAuth(prisma);
+const profile = getSessionProfile();
 const PORT = getPort();
 // The normal entry point must never advertise a test database based on env alone.
 const isE2E =
@@ -29,17 +30,6 @@ const allowedOrigins = getAllowedOrigins();
 app.disable('x-powered-by');
 app.use(helmet());
 
-app.use(
-  cors(
-    allowedOrigins.length > 0
-      ? {
-          origin: allowedOrigins,
-        }
-      : undefined,
-  ),
-);
-app.use(express.json({ limit: '1mb' }));
-
 // Ограничиваем чувствительные auth-эндпоинты от брутфорса/спама регистраций.
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -49,7 +39,22 @@ const authLimiter = rateLimit({
   message: { error: 'Слишком много попыток. Попробуйте позже.' },
 });
 
-app.use('/api/auth', authLimiter, authRoutes);
+const session = profile ? createSessionHttp(prisma, profile, authLimiter) : null;
+const requireAuth = session?.requireAuth ?? createRequireAuth(prisma);
+if (session) app.use(session.guard);
+else
+  app.use(
+    cors(
+      allowedOrigins.length > 0
+        ? {
+            origin: allowedOrigins,
+          }
+        : undefined,
+    ),
+  );
+app.use(express.json({ limit: '1mb' }));
+if (session) app.use('/api/auth', session.router);
+else app.use('/api/auth', authLimiter, authRoutes);
 
 app.get('/api/health', (req, res) => {
   if (isE2E) res.set('X-WTB-E2E', 'sqlite');
@@ -222,6 +227,11 @@ app.patch(
       return res.status(400).json({ error: 'Неверная роль' });
     }
     const id = getParam(req, 'id');
+    if (session) {
+      const user = await session.changeRole(id, parsed.data.role);
+      if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
+      return res.json(user);
+    }
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: 'Пользователь не найден' });
 
@@ -298,6 +308,7 @@ app.use('/api', (req, res) => {
 // Глобальный обработчик ошибок — последний middleware в цепочке.
 // Перехватывает всё, что передано через next(err) из asyncHandler,
 // а также синхронные ошибки middleware (cors/express.json и т.п.).
+if (session) app.use(sessionErrors);
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error('[unhandled]', err);
 
@@ -314,7 +325,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 const host = isE2E ? '127.0.0.2' : '127.0.0.1';
-const server = app.listen(PORT, host, () => {
+export const server = app.listen(PORT, host, () => {
   console.log(`🚀 Server running on http://${host}:${PORT}`);
 });
 
@@ -328,7 +339,7 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[unhandledRejection]', reason);
+  console.error('[unhandledRejection]', session ? 'Session API error' : reason);
 });
 
 function shutdown() {

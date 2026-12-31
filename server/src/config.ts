@@ -33,3 +33,54 @@ export function getPort(): number {
   const port = Number(process.env.PORT) || 3001;
   return port;
 }
+
+export function getSessionProfile(env: NodeJS.ProcessEnv = process.env) {
+  const {
+    WTB_AUTH_MODE: mode,
+    WTB_SESSION_HTTP: allowHttp,
+    WTB_SESSION_ORIGIN: origin,
+    NODE_ENV,
+  } = env;
+  if (mode === undefined || mode === 'jwt') return null;
+  if (mode !== 'session' || NODE_ENV !== 'test' || !origin)
+    throw new Error('Session mode requires explicit test configuration');
+  const url = new URL(origin);
+  const http = allowHttp === 'loopback';
+  if (
+    origin !== url.origin ||
+    url.hostname !== '127.0.0.1' ||
+    url.protocol !== (http ? 'http:' : 'https:') ||
+    (allowHttp !== undefined && !http) ||
+    (http && origin !== 'http://127.0.0.1:' + Number(env.PORT || 3001))
+  )
+    throw new Error('Invalid session test origin');
+  let db: URL;
+  try {
+    db = new URL(env.DATABASE_URL ?? '');
+  } catch {
+    throw new Error('Invalid test database configuration');
+  }
+  const sqlite = db.protocol === 'file:';
+  if (
+    db.hash ||
+    db.search ||
+    (sqlite
+      ? db.hostname !== '' ||
+        !/\/\.playwright\/node_modules\/session-[\w-]+\/session\.db$/.test(db.pathname)
+      : !(
+          db.protocol === 'postgresql:' &&
+          db.hostname === '127.0.0.1' &&
+          /^\/wtb_test_[0-9a-f]{20}$/.test(db.pathname) &&
+          /^api_[0-9a-f]{20}$/.test(db.username)
+        ))
+  )
+    throw new Error('Session tests require an isolated database');
+  return Object.freeze({
+    origin,
+    sqlite,
+    secure: !http,
+    name: http ? 'wtb_test_session' : '__Host-wtb_session',
+  });
+}
+
+export type SessionProfile = NonNullable<ReturnType<typeof getSessionProfile>>;

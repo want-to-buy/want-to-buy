@@ -76,6 +76,8 @@ try {
   assert.ok(await service.createSession(await service.verifyCredentials(email, password)));
   await db.user.delete({ where: { email } });
   console.log('SQLite writer conflict: no partial session, fresh login OK');
+  const { runSessionHttp } = await import('./session-http.mjs');
+  await runSessionHttp(db, datasourceUrl);
   // PostgreSQL mode must never silently retry using SQLite.
   await assert.rejects(createSessionService(db).validateSession('A'.repeat(43)));
   console.log('PostgreSQL mode refuses SQLite fallback');

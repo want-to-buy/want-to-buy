@@ -463,6 +463,8 @@ try {
     'Privileged credentials in API environment',
   );
   console.log('Restricted API role verified; no bootstrap or migration credentials');
+  const { runSessionHttp } = await import('./session-http.mjs');
+  await runSessionHttp(db, appUrl, interrupted.signal);
   api = spawn(process.execPath, ['dist/index.js'], { stdio: 'inherit', env: apiEnv });
   await ready(
     async () => {
