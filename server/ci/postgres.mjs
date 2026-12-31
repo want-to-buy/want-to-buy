@@ -316,6 +316,34 @@ try {
   }
   const a = await account('Alice'),
     b = await account('Bob');
+  const { default: jwt } = await import('jsonwebtoken');
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { userId: a.id, role: 'CUSTOMER', iat: now, exp: now + 300 };
+  const sign = (payload, options = {}) =>
+    mask(jwt.sign(payload, apiEnv.JWT_SECRET, { algorithm: 'HS256', ...options }));
+  const inbox = '/notifications/' + a.id;
+  await call('GET', inbox, 200, a.token);
+  await call('GET', inbox, 200, sign(claims));
+  await call('GET', inbox, 401, mask(jwt.sign(claims, secret(), { algorithm: 'HS256' })));
+  await call('GET', inbox, 401, sign(claims, { algorithm: 'HS384' }));
+  await call('GET', inbox, 401, sign(claims, { noTimestamp: true }));
+  await call('GET', inbox, 401, sign({ userId: a.id, role: claims.role }));
+  for (const invalid of [
+    { iat: now - 120, exp: now - 60 },
+    { iat: now + 120 },
+    { iat: now - 0.5 },
+    { exp: now + 60.5 },
+    { userId: '' },
+    { userId: ' ' },
+    { userId: 123 },
+    { role: 'UNKNOWN' },
+    { role: 'ADMIN' },
+  ]) {
+    await call('GET', inbox, 401, sign({ ...claims, ...invalid }));
+  }
+  await call('GET', '/users', 403, a.token);
+  await call('PATCH', '/users/' + a.id + '/role', 403, a.token, { role: 'ADMIN' });
+  console.log('JWT signature, required claims, expiration and admin restrictions OK');
   const data = {
     title: 'Synthetic',
     description: 'Test',
@@ -362,7 +390,11 @@ try {
   await db.$transaction(async (tx) => {
     await tx.user.update({ where: { id: b.id }, data: { role: 'ADMIN' } });
   });
+  await call('GET', '/users', 401, b.token);
+  await call('GET', '/notifications/' + b.id, 401, b.token);
   const admin = await b.login();
+  assert.equal(admin.user.role, 'ADMIN');
+  await call('GET', '/users', 200, admin.token);
   assert.equal((await call('POST', '/notifications/broadcast', 201, admin.token, msg)).count, 2);
   const [notice] = await call('GET', '/notifications/' + a.id, 200, a.token);
   await call('GET', '/notifications/' + b.id, 403, a.token);
@@ -373,8 +405,17 @@ try {
     (await db.notification.findUniqueOrThrow({ where: { id: notice.id } })).isRead,
     true,
   );
+  await db.user.update({ where: { id: b.id }, data: { role: 'SUPPLIER' } });
+  await call('GET', '/users', 401, admin.token);
+  await call('GET', '/notifications/' + b.id, 401, admin.token);
+  const supplier = await b.login();
+  assert.equal(supplier.user.role, 'SUPPLIER');
+  await call('GET', '/notifications/' + b.id, 200, supplier.token);
+  await call('GET', '/users', 403, supplier.token);
   await db.ad.create({ data: { ...data, authorId: a.id } });
   await db.user.delete({ where: { id: a.id } });
+  await call('GET', inbox, 401, a.token);
+  console.log('Role changes require login; deleted user rejected');
   assert.equal(await db.review.count(), 0);
   assert.equal(await db.notification.count(), 1);
   assert.equal((await db.ad.findFirstOrThrow()).authorId, null);

@@ -39,8 +39,27 @@ export const createReviewSchema = z.object({
   adId: z.string().min(1).optional().nullable(),
 });
 
+const roleSchema = z.enum(['USER', 'ADMIN', 'CUSTOMER', 'SUPPLIER']);
+
+export const jwtPayloadSchema = z
+  .object({
+    userId: z
+      .string()
+      .regex(/^\S+$/)
+      .refine((id) => !id.includes('\0')),
+    role: roleSchema,
+    iat: z.number().int().positive(),
+    exp: z.number().int().positive(),
+  })
+  .refine(({ iat, exp }) => {
+    const now = Math.floor(Date.now() / 1000);
+    return iat <= now && exp > now;
+  });
+
+export type AuthPayload = Pick<z.infer<typeof jwtPayloadSchema>, 'userId' | 'role'>;
+
 export const updateRoleSchema = z.object({
-  role: z.enum(['USER', 'ADMIN', 'CUSTOMER', 'SUPPLIER']),
+  role: roleSchema,
 });
 
 export const broadcastSchema = z.object({

@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { PrismaClient, Prisma } from '@prisma/client';
 import authRoutes from './auth.js';
 import { getAllowedOrigins, getPort } from './config.js';
-import { requireAdmin, requireAuth } from './middleware/auth.js';
+import { createRequireAuth, requireAdmin } from './middleware/auth.js';
 import {
   broadcastSchema,
   createAdSchema,
@@ -17,6 +17,7 @@ import {
 const app = express();
 app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
+const requireAuth = createRequireAuth(prisma);
 const PORT = getPort();
 // The normal entry point must never advertise a test database based on env alone.
 const isE2E =
