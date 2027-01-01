@@ -15,6 +15,9 @@ import {
   updateRoleSchema,
 } from './validation.js';
 
+import type { AuthPayload } from './validation.js';
+import type { Policy } from './services/session.js';
+
 const app = express();
 app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
@@ -31,16 +34,17 @@ app.disable('x-powered-by');
 app.use(helmet());
 
 // Ограничиваем чувствительные auth-эндпоинты от брутфорса/спама регистраций.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Слишком много попыток. Попробуйте позже.' },
-});
+const jwtLimiter = () =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Слишком много попыток. Попробуйте позже.' },
+  });
 
-const session = profile ? createSessionHttp(prisma, profile, authLimiter) : null;
-const requireAuth = session?.requireAuth ?? createRequireAuth(prisma);
+const session = profile ? createSessionHttp(prisma, profile) : null;
+const requireAuth = createRequireAuth(prisma);
 if (session) app.use(session.guard);
 else
   app.use(
@@ -54,7 +58,7 @@ else
   );
 app.use(express.json({ limit: '1mb' }));
 if (session) app.use('/api/auth', session.router);
-else app.use('/api/auth', authLimiter, authRoutes);
+else app.use('/api/auth', jwtLimiter(), authRoutes);
 
 app.get('/api/health', (req, res) => {
   if (isE2E && profile?.sqlite) {
@@ -83,6 +87,26 @@ function getParam(req: Request, name: string): string {
   return value ?? '';
 }
 
+// Handlers return data, never an Express response. Only send after commit.
+type Reply = [number, unknown?];
+function protectedRoute(
+  policy: (req: Request) => Policy,
+  action: (req: Request, tx: Prisma.TransactionClient, auth: AuthPayload) => Promise<Reply>,
+) {
+  const handle = asyncHandler(async (req, res) => {
+    const [status, body] = session
+      ? await session.authorized(session.token(req), policy(req), (tx, auth) =>
+          action(req, tx, auth),
+        )
+      : await action(req, prisma, req.auth!);
+    if (status === 204) res.status(status).end();
+    else res.status(status).json(body);
+  });
+  const checkAdmin = (req: Request, res: Response, next: NextFunction) =>
+    policy(req).admin ? requireAdmin(req, res, next) : next();
+  return session ? [handle] : [requireAuth, checkAdmin, handle];
+}
+
 app.get(
   '/api/ads',
   asyncHandler(async (req, res) => {
@@ -105,54 +129,58 @@ app.get(
 
 app.post(
   '/api/ads',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const parsed = createAdSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res
-        .status(400)
-        .json({ error: 'Некорректные данные', details: parsed.error.flatten() });
-    }
-    // authorId всегда берётся из проверенного токена, а не из тела запроса,
-    // чтобы нельзя было создать объявление "от чужого имени".
-    const newAd = await prisma.ad.create({
-      data: { ...parsed.data, authorId: req.auth!.userId },
-    });
-    res.status(201).json(newAd);
-  }),
+  ...protectedRoute(
+    () => ({}),
+    async (req, tx, auth) => {
+      const parsed = createAdSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return [400, { error: 'Некорректные данные', details: parsed.error.flatten() }];
+      }
+      // authorId всегда берётся из проверенной авторизации, а не из тела запроса,
+      // чтобы нельзя было создать объявление "от чужого имени".
+      const newAd = await tx.ad.create({
+        data: { ...parsed.data, authorId: auth.userId },
+      });
+      return [201, newAd];
+    },
+  ),
 );
 
 app.patch(
   '/api/ads/:id/toggle',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const id = getParam(req, 'id');
-    const ad = await prisma.ad.findUnique({ where: { id } });
-    if (!ad) return res.status(404).json({ error: 'Объявление не найдено' });
-    if (ad.authorId !== req.auth!.userId && req.auth!.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Недостаточно прав' });
-    }
-    const updated = await prisma.ad.update({
-      where: { id },
-      data: { isFulfilled: !ad.isFulfilled },
-    });
-    res.json(updated);
-  }),
+  ...protectedRoute(
+    (req) => ({ ad: getParam(req, 'id') }),
+    async (req, tx, auth) => {
+      const id = getParam(req, 'id');
+      const ad = await tx.ad.findUnique({ where: { id } });
+      if (!ad) return [404, { error: 'Объявление не найдено' }];
+      if (ad.authorId !== auth.userId && auth.role !== 'ADMIN') {
+        return [403, { error: 'Недостаточно прав' }];
+      }
+      const updated = await tx.ad.update({
+        where: { id },
+        data: { isFulfilled: !ad.isFulfilled },
+      });
+      return [200, updated];
+    },
+  ),
 );
 
 app.delete(
   '/api/ads/:id',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const id = getParam(req, 'id');
-    const ad = await prisma.ad.findUnique({ where: { id } });
-    if (!ad) return res.status(404).json({ error: 'Объявление не найдено' });
-    if (ad.authorId !== req.auth!.userId && req.auth!.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Недостаточно прав' });
-    }
-    await prisma.ad.delete({ where: { id } });
-    res.status(204).send();
-  }),
+  ...protectedRoute(
+    (req) => ({ ad: getParam(req, 'id') }),
+    async (req, tx, auth) => {
+      const id = getParam(req, 'id');
+      const ad = await tx.ad.findUnique({ where: { id } });
+      if (!ad) return [404, { error: 'Объявление не найдено' }];
+      if (ad.authorId !== auth.userId && auth.role !== 'ADMIN') {
+        return [403, { error: 'Недостаточно прав' }];
+      }
+      await tx.ad.delete({ where: { id } });
+      return [204];
+    },
+  ),
 );
 
 app.get(
@@ -169,30 +197,30 @@ app.get(
 
 app.post(
   '/api/reviews',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const parsed = createReviewSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res
-        .status(400)
-        .json({ error: 'Некорректные данные', details: parsed.error.flatten() });
-    }
-    const { rating, comment, targetId, adId } = parsed.data;
-    const authorId = req.auth!.userId; // автором всегда проверенный пользователь, а не значение из тела запроса
-    if (authorId === targetId) {
-      return res.status(400).json({ error: 'Нельзя оставить отзыв самому себе' });
-    }
+  ...protectedRoute(
+    () => ({}),
+    async (req, tx, auth) => {
+      const parsed = createReviewSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return [400, { error: 'Некорректные данные', details: parsed.error.flatten() }];
+      }
+      const { rating, comment, targetId, adId } = parsed.data;
+      const authorId = auth.userId; // автором всегда проверенный пользователь, а не значение из тела запроса
+      if (authorId === targetId) {
+        return [400, { error: 'Нельзя оставить отзыв самому себе' }];
+      }
 
-    const targetUser = await prisma.user.findUnique({ where: { id: targetId } });
-    if (!targetUser) {
-      return res.status(404).json({ error: 'Пользователь-получатель не найден' });
-    }
+      const targetUser = await tx.user.findUnique({ where: { id: targetId } });
+      if (!targetUser) {
+        return [404, { error: 'Пользователь-получатель не найден' }];
+      }
 
-    const review = await prisma.review.create({
-      data: { rating, comment: comment ?? null, authorId, targetId, adId: adId ?? null },
-    });
-    res.status(201).json(review);
-  }),
+      const review = await tx.review.create({
+        data: { rating, comment: comment ?? null, authorId, targetId, adId: adId ?? null },
+      });
+      return [201, review];
+    },
+  ),
 );
 
 app.get(
@@ -210,98 +238,105 @@ app.get(
 
 app.get(
   '/api/users',
-  requireAuth,
-  requireAdmin,
-  asyncHandler(async (req, res) => {
-    const users = await prisma.user.findMany({
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, name: true, email: true, role: true, createdAt: true },
-    });
-    res.json(users);
-  }),
+  ...protectedRoute(
+    () => ({ admin: true }),
+    async (_req, tx) => {
+      const users = await tx.user.findMany({
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, name: true, email: true, role: true, createdAt: true },
+      });
+      return [200, users];
+    },
+  ),
 );
 
 app.patch(
   '/api/users/:id/role',
-  requireAuth,
-  requireAdmin,
-  asyncHandler(async (req, res) => {
-    const parsed = updateRoleSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Неверная роль' });
-    }
-    const id = getParam(req, 'id');
-    if (session) {
-      const user = await session.changeRole(id, parsed.data.role);
-      if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
-      return res.json(user);
-    }
-    const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'Пользователь не найден' });
+  ...protectedRoute(
+    (req) => ({ admin: true, targetUser: getParam(req, 'id') }),
+    async (req, tx) => {
+      const parsed = updateRoleSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return [400, { error: 'Неверная роль' }];
+      }
+      const id = getParam(req, 'id');
+      if (session) {
+        const user = await session.setRole(tx, id, parsed.data.role);
+        if (!user) return [404, { error: 'Пользователь не найден' }];
+        return [200, user];
+      }
+      const existing = await tx.user.findUnique({ where: { id } });
+      if (!existing) return [404, { error: 'Пользователь не найден' }];
 
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: { role: parsed.data.role },
-      select: { id: true, name: true, email: true, role: true },
-    });
-    res.json(updatedUser);
-  }),
+      const updatedUser = await tx.user.update({
+        where: { id },
+        data: { role: parsed.data.role },
+        select: { id: true, name: true, email: true, role: true },
+      });
+      return [200, updatedUser];
+    },
+  ),
 );
 
 // === Уведомления ===
 app.post(
   '/api/notifications/broadcast',
-  requireAuth,
-  requireAdmin,
-  asyncHandler(async (req, res) => {
-    const parsed = broadcastSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Заполните заголовок и текст' });
-    }
-    const { title, message } = parsed.data;
+  ...protectedRoute(
+    () => ({ admin: true }),
+    async (req, tx) => {
+      const parsed = broadcastSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return [400, { error: 'Заполните заголовок и текст' }];
+      }
+      const { title, message } = parsed.data;
 
-    const users = await prisma.user.findMany({ select: { id: true } });
+      const users = await tx.user.findMany({ select: { id: true } });
 
-    await prisma.notification.createMany({
-      data: users.map((u) => ({ title, message, userId: u.id })),
-    });
+      await tx.notification.createMany({
+        data: users.map((u) => ({ title, message, userId: u.id })),
+      });
 
-    res.status(201).json({ success: true, count: users.length });
-  }),
+      return [201, { success: true, count: users.length }];
+    },
+  ),
 );
 
 app.get(
   '/api/notifications/:userId',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const userId = getParam(req, 'userId');
-    if (req.auth!.userId !== userId && req.auth!.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Недостаточно прав' });
-    }
-    const notifications = await prisma.notification.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-    });
-    res.json(notifications);
-  }),
+  ...protectedRoute(
+    () => ({}),
+    async (req, tx, auth) => {
+      const userId = getParam(req, 'userId');
+      if (auth.userId !== userId && auth.role !== 'ADMIN') {
+        return [403, { error: 'Недостаточно прав' }];
+      }
+      const notifications = await tx.notification.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+      });
+      return [200, notifications];
+    },
+  ),
 );
 
 app.patch(
   '/api/notifications/:id/read',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const id = getParam(req, 'id');
-    const notification = await prisma.notification.findUnique({ where: { id } });
-    if (!notification) return res.status(404).json({ error: 'Уведомление не найдено' });
-    if (notification.userId !== req.auth!.userId && req.auth!.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Недостаточно прав' });
-    }
-    await prisma.notification.update({
-      where: { id },
-      data: { isRead: true },
-    });
-    res.json({ success: true });
-  }),
+  ...protectedRoute(
+    (req) => ({ notice: getParam(req, 'id') }),
+    async (req, tx, auth) => {
+      const id = getParam(req, 'id');
+      const notification = await tx.notification.findUnique({ where: { id } });
+      if (!notification) return [404, { error: 'Уведомление не найдено' }];
+      if (notification.userId !== auth.userId && auth.role !== 'ADMIN') {
+        return [403, { error: 'Недостаточно прав' }];
+      }
+      await tx.notification.update({
+        where: { id },
+        data: { isRead: true },
+      });
+      return [200, { success: true }];
+    },
+  ),
 );
 
 // 404 для неизвестных /api-маршрутов

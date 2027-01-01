@@ -10,6 +10,14 @@ type Identity = AuthPayload & { sessionId: string };
 declare const verified: unique symbol;
 type Proof = { readonly [verified]: true };
 
+export class AccessDenied extends Error {
+  constructor(readonly status: 401 | 403) {
+    super('Access denied');
+  }
+}
+
+export type Policy = { admin?: boolean; targetUser?: string; ad?: string; notice?: string };
+
 export function createSessionService(
   db: PrismaClient,
   mode: 'postgresql' | 'sqlite-test' = 'postgresql',
@@ -36,7 +44,7 @@ export function createSessionService(
     if (sqlite) return tx.user.findUnique({ where: { id }, select: { id: true } });
     const [user] = await tx.$queryRaw<
       { id: string }[]
-    >`SELECT id FROM public."User" WHERE id = ${id} FOR UPDATE`;
+    >`SELECT id FROM public."User" WHERE id = ${id} FOR NO KEY UPDATE`;
     return user;
   }
 
@@ -124,22 +132,29 @@ export function createSessionService(
     });
   }
 
+  async function setRole(tx: Prisma.TransactionClient, id: string, role: AuthPayload['role']) {
+    const previous = await tx.user.findUnique({ where: { id }, select: { role: true } });
+    if (!previous) return null;
+    const user = await tx.user.update({ where: { id }, data: { role }, select: safeUser });
+    // PostgreSQL performs the same revocation in its existing trigger.
+    if (sqlite && previous.role !== role)
+      await tx.session.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    return user;
+  }
   async function changeRole(id: string, role: AuthPayload['role']) {
     return db.$transaction(async (tx) => {
-      const previous = await tx.user.findUnique({ where: { id }, select: { role: true } });
-      if (!previous) return null;
-      const user = await tx.user.update({ where: { id }, data: { role }, select: safeUser });
-      // PostgreSQL performs the same revocation in its existing trigger.
-      if (sqlite && previous.role !== role)
-        await tx.session.updateMany({
-          where: { userId: id, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-      return user;
+      await lockUser(tx, id);
+      return setRole(tx, id, role);
     });
   }
 
-  async function validateSession(token: unknown): Promise<Identity | null> {
+  async function validateSession(
+    token: unknown,
+    dbClient: Prisma.TransactionClient = db,
+  ): Promise<Identity | null> {
     if (
       typeof token !== 'string' ||
       token.length !== 43 ||
@@ -151,10 +166,10 @@ export function createSessionService(
     // One statement, one snapshot. No authorization from cached user data.
     type Rows = { sessionId: string; userId: string; role: string; expiresAt: Date }[];
     const [row] = sqlite
-      ? await db.$queryRaw<Rows>`SELECT s.id AS "sessionId",s."userId",u.role,s."expiresAt"
+      ? await dbClient.$queryRaw<Rows>`SELECT s.id AS "sessionId",s."userId",u.role,s."expiresAt"
           FROM "Session" s JOIN "User" u ON u.id=s."userId"
           WHERE s."tokenHash"=${hash} AND s."revokedAt" IS NULL`
-      : await db.$queryRaw<Rows>`SELECT s.id AS "sessionId",s."userId",u.role,s."expiresAt"
+      : await dbClient.$queryRaw<Rows>`SELECT s.id AS "sessionId",s."userId",u.role,s."expiresAt"
           FROM public."Session" s JOIN public."User" u ON u.id=s."userId"
           WHERE s."tokenHash"=${hash} AND s."revokedAt" IS NULL`;
     if (!row || !(row.expiresAt.getTime() > Date.now())) return null;
@@ -162,6 +177,44 @@ export function createSessionService(
     return role.success
       ? { sessionId: row.sessionId, userId: row.userId, role: role.data.role }
       : null;
+  }
+
+  // All writers lock users in JS lexical order. NO KEY UPDATE excludes other
+  // writers but permits FK KEY SHARE (reviews and broadcast recipients).
+  async function authorized<T>(
+    token: unknown,
+    policy: Policy,
+    action: (tx: Prisma.TransactionClient, auth: Identity) => Promise<T>,
+  ) {
+    return db.$transaction(async (tx) => {
+      const hint = await validateSession(token, tx);
+      if (!hint) throw new AccessDenied(401);
+      const { userId, sessionId } = hint;
+      for (const id of [...new Set([userId, policy.targetUser ?? userId])].sort()) {
+        if (!(await lockUser(tx, id)) && id === userId) throw new AccessDenied(401);
+      }
+      if (!sqlite) {
+        await tx.$queryRaw`SELECT id FROM public."Session" WHERE id=${sessionId} AND "userId"=${userId} FOR UPDATE`;
+        if (policy.ad)
+          await tx.$queryRaw`SELECT id FROM public."Ad" WHERE id=${policy.ad} FOR UPDATE`;
+        if (policy.notice)
+          await tx.$queryRaw`SELECT id FROM public."Notification" WHERE id=${policy.notice} FOR UPDATE`;
+      }
+      // Re-read the cookie binding and role after waiting, not at transaction start.
+      const current = await validateSession(token, tx);
+      if (!current || current.userId !== userId || current.sessionId !== sessionId)
+        throw new AccessDenied(401);
+      if (policy.admin && current.role !== 'ADMIN') throw new AccessDenied(403);
+      const { expiresAt } = await tx.session.findUniqueOrThrow({
+        where: { id: sessionId },
+        select: { expiresAt: true },
+      });
+      if (expiresAt.getTime() <= Date.now()) throw new AccessDenied(401);
+      const result = await action(tx, current);
+      // Roll back late writes, even if an implicit FK wait crossed expiry.
+      if (expiresAt.getTime() <= Date.now()) throw new AccessDenied(401);
+      return result;
+    });
   }
 
   async function revoke(userId: string, sessionId?: string) {
@@ -180,6 +233,8 @@ export function createSessionService(
     register,
     login,
     changeRole,
+    setRole,
+    authorized,
     verifyCredentials,
     createSession,
     validateSession,

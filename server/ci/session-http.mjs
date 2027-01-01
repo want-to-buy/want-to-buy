@@ -67,7 +67,7 @@ async function checkPolicies(env) {
   const failure = async () => {
     throw new Error('simulated db failure');
   };
-  const auth = createSessionHttp({ $queryRaw: failure }, profile, (_req, _res, next) => next());
+  const auth = createSessionHttp({ $queryRaw: failure, $transaction: failure }, profile);
   app.use(auth.guard, auth.router, sessionErrors);
   const server = app.listen(0, '127.0.0.1');
   try {
@@ -253,14 +253,31 @@ export async function runSessionHttp(db, url, signal) {
       }
     }
     await call('GET', me, 200, A.cookie);
+    const before = await db.ad.findUniqueOrThrow({ where: { id: item.body.id } });
     await call('PATCH', path + '/toggle', 403, B.cookie);
     await call('DELETE', path, 403, B.cookie);
+    assert.deepEqual(await db.ad.findUniqueOrThrow({ where: { id: item.body.id } }), before);
     await call('PATCH', path + '/toggle', 200, A.cookie);
     await call('DELETE', path, 204, A.cookie);
     await call('GET', '/users', 403, A.cookie);
     await call('POST', broadcast, 403, A.cookie, msg);
     await call('PATCH', role, 403, A.cookie, { role: 'ADMIN' });
     const service = createSessionService(db, sqlite ? 'sqlite-test' : 'postgresql');
+    await assert.rejects(
+      service.authorized(tokens[0], {}, async (tx, auth) => {
+        await tx.notification.create({ data: { ...msg, userId: auth.userId } });
+        throw new Error('rollback fixture');
+      }),
+      /rollback fixture/,
+    );
+    assert.equal(await db.notification.count({ where: { userId: id } }), 0);
+    const review = await call('POST', '/reviews', 201, A.cookie, {
+      rating: 5,
+      targetId: other,
+      authorId: other,
+    });
+    assert.equal(review.body.authorId, id);
+    console.log('Protected transaction rollback and review ownership OK');
     await service.changeRole(other, 'ADMIN');
     await call('GET', me, 401, B.cookie);
     const admin = (await call('POST', login, 200, null, b)).cookie;
@@ -271,6 +288,10 @@ export async function runSessionHttp(db, url, signal) {
     await call('GET', '/notifications/' + other, 403, A.cookie);
     const foreign = (await call('GET', '/notifications/' + other, 200, admin)).body[0];
     await call('PATCH', '/notifications/' + foreign.id + '/read', 403, A.cookie);
+    assert.equal(
+      (await db.notification.findUniqueOrThrow({ where: { id: foreign.id } })).isRead,
+      false,
+    );
     await call('PATCH', '/notifications/' + notice.id + '/read', 200, A.cookie);
     await call('PATCH', role, 200, admin, { role: 'CUSTOMER' });
     await call('GET', me, 200, A.cookie);
@@ -281,6 +302,9 @@ export async function runSessionHttp(db, url, signal) {
     await call('PATCH', role, 200, admin, { role: 'CUSTOMER' });
     await call('GET', me, 401, A.cookie);
     await call('GET', '/users', 401, promoted);
+    const previousCount = await db.notification.count();
+    await call('POST', broadcast, 401, promoted, msg);
+    assert.equal(await db.notification.count(), previousCount);
     await call('PATCH', role, 200, admin, { role: 'ADMIN' });
     await call('GET', '/users', 401, promoted);
     await call('PATCH', role, 200, admin, { role: 'CUSTOMER' });
@@ -310,10 +334,31 @@ export async function runSessionHttp(db, url, signal) {
       },
     });
     await call('GET', me, 401, cookieName + '=' + expired);
-    // Fifteen valid-origin auth writes above. Only five more are allowed.
-    for (let i = 0; i < 5; i++) await call('POST', login, 401, null, { ...a, password: 'wrong' });
+    // Eleven registrations/logins so far. Issue two more sessions, then exhaust only credentials.
+    const one = (await call('POST', login, 200, null, a)).cookie;
+    const all = (await call('POST', login, 200, null, a)).cookie;
+    for (let i = 0; i < 7; i++) await call('POST', login, 401, null, { ...a, password: 'wrong' });
     await call('POST', login, 429, null, a);
+    await call('POST', login, 429, null, a, { 'X-Forwarded-For': '192.0.2.1' });
+    await call('POST', register, 429, null, account());
     await call('GET', me, 200, admin);
+    await call('POST', '/auth/logout', 403, one, undefined, { Origin: origin }, false);
+    await call('GET', me, 200, one);
+    await call('POST', '/auth/logout', 204, one);
+    await call('POST', '/auth/logout', 204, one);
+    await call('GET', me, 401, one);
+    await call('GET', me, 200, all);
+    await call('POST', '/auth/logout-all', 204, all, { userId: other });
+    await call('GET', me, 401, all);
+    for (let i = 0; i < 7; i++) await call('POST', '/auth/logout-all', 401, all);
+    await call('POST', '/auth/logout-all', 429, admin);
+    await call('GET', me, 200, admin);
+    await call('POST', '/auth/logout', 204, admin);
+    for (let i = 0; i < 55; i++) await call('POST', '/auth/logout', 204, admin);
+    await call('POST', '/auth/logout', 429, admin);
+    console.log(
+      'Independent credentials/logout/logout-all limits, CSRF, replay and denied writes OK',
+    );
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await Promise.race([exited, wait(3000, undefined, { ref: false })]);
