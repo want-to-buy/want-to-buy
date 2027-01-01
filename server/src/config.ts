@@ -109,4 +109,13 @@ export function getSessionProfile(env: NodeJS.ProcessEnv = process.env, playwrig
     name: http ? 'wtb_test_session' : '__Host-wtb_session',
   });
 }
-export type SessionProfile = ReturnType<typeof getSessionProfile>;
+// The socket profile is constructed in-process; the environment parser never selects it.
+type ConfiguredProfile = ReturnType<typeof getSessionProfile>;
+export type SessionProfile =
+  | ConfiguredProfile
+  | (Omit<ConfiguredProfile, 'proxy'> & {
+      readonly proxy: 'unix';
+      readonly secure: true;
+      readonly sqlite: false;
+      readonly name: '__Host-wtb_session';
+    });

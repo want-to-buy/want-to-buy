@@ -1,0 +1,80 @@
+# Disposable Ubuntu runner only. @@ROOT@@ and @@SOCKET@@ are private paths.
+daemon off;
+worker_processes 1;
+pid nginx.pid;
+error_log stderr crit;
+events { worker_connections 256; }
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path body;
+  proxy_temp_path proxy;
+  fastcgi_temp_path fastcgi;
+  uwsgi_temp_path uwsgi;
+  scgi_temp_path scgi;
+  types { text/html html; text/css css; application/javascript js mjs; image/svg+xml svg; }
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_certificate @@ROOT@@/leaf.crt;
+  ssl_certificate_key @@ROOT@@/leaf.key;
+  map $http_cookie $cookie_seen {
+    default absent;
+    ~__Host-wtb_session= present;
+  }
+  upstream session_api { server unix:@@SOCKET@@; }
+
+  server {
+    listen 127.0.0.1:8080 default_server;
+    server_name wtb.test;
+    if ($http_host != "wtb.test:8080") { return 421; }
+    location ^~ /api { return 403; }
+    location = /probe {
+      add_header X-WTB-Probe $cookie_seen always;
+      add_header Cache-Control no-store always;
+      return 308 https://wtb.test:8443/;
+    }
+    location / { return 308 https://wtb.test:8443$request_uri; }
+  }
+  server {
+    listen 127.0.0.1:8443 ssl default_server;
+    ssl_reject_handshake on;
+    return 421;
+  }
+  # Only for the browser's negative certificate-name test.
+  server {
+    listen 127.0.0.1:8443 ssl;
+    server_name mismatch.wtb.test;
+    return 421;
+  }
+  server {
+    listen 127.0.0.1:8443 ssl;
+    server_name other.wtb.test;
+    if ($ssl_server_name != other.wtb.test) { return 421; }
+    if ($http_host != "other.wtb.test:8443") { return 421; }
+    default_type text/html;
+    return 200 '<!doctype html><title>Second origin</title><body></body>';
+  }
+  server {
+    listen 127.0.0.1:8443 ssl;
+    server_name wtb.test;
+    if ($ssl_server_name != wtb.test) { return 421; }
+    if ($http_host != "wtb.test:8443") { return 421; }
+    root @@ROOT@@/site;
+    location / { try_files $uri $uri/ /index.html; }
+    location /api/ {
+      proxy_pass http://session_api;
+      proxy_http_version 1.1;
+      proxy_set_header Host wtb.test:8443;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header Forwarded "";
+      proxy_set_header X-Real-IP "";
+      proxy_set_header X-Forwarded-Host "";
+      proxy_set_header X-Forwarded-Port "";
+      proxy_set_header Connection "";
+      proxy_cache off;
+      proxy_no_cache 1;
+      # The HTTP cookie probe must reach the network, even after HTTPS requests.
+      proxy_hide_header Strict-Transport-Security;
+    }
+  }
+}

@@ -36,6 +36,12 @@ assert.ok(
 assert.ok(!env.DOCKER_HOST && !env.DOCKER_CONTEXT, 'External Docker configuration refused');
 const run = env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT;
 assert.match(run, /^\d+-\d+$/);
+const httpsJob = env.GITHUB_JOB === 'https';
+assert.ok(httpsJob || env.GITHUB_JOB === 'postgres');
+assert.ok(
+  process.argv[2] === '--preflight' ||
+    (httpsJob ? process.argv[2] === '--https' : process.argv.length === 2),
+);
 if (process.argv[2] === '--preflight') process.exit(0);
 
 const { PrismaClient, Prisma } = await import('@prisma/client');
@@ -639,6 +645,12 @@ try {
   assert.equal(await db.notification.count(), 1);
   assert.equal((await db.ad.findFirstOrThrow()).authorId, null);
   console.log('Reviews, notifications, transactions, FK rejection, CASCADE and SET NULL OK');
+  if (httpsJob) {
+    await stopApi();
+    interrupted.signal.throwIfAborted();
+    const { httpsSuite } = await import('./https.mjs');
+    await httpsSuite(db, appUrl, id, interrupted.signal);
+  }
 } finally {
   try {
     await stopApi();

@@ -1,3 +1,4 @@
+import { fromSocket } from './socket.js';
 import { isIP } from 'node:net';
 import type { Request } from 'express';
 import type { SessionProfile } from './config.js';
@@ -20,9 +21,11 @@ export function addressKey(ip: string) {
 
 export function clientKey(req: Request, profile: SessionProfile) {
   const peer = req.socket.remoteAddress;
-  if (!peer) return null;
-  if (!profile.proxy) return profile.secure && !req.secure ? null : addressKey(peer);
-  if (peer !== profile.proxy) return null;
+  if (profile.proxy === 'unix') {
+    if (peer || !fromSocket(req.socket)) return null;
+  } else if (!peer) return null;
+  if (!profile.proxy) return profile.secure && !req.secure ? null : addressKey(peer!);
+  if (profile.proxy !== 'unix' && peer !== profile.proxy) return null;
   const seen = new Set<string>();
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const key = req.rawHeaders[i].toLowerCase();
