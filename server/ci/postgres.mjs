@@ -73,9 +73,11 @@ const id = randomBytes(10).toString('hex');
 const database = 'wtb_test_' + id,
   bootstrap = 'init_' + id,
   migrator = 'ddl_' + id,
+  seed = 'fixture_' + id,
   app = 'api_' + id;
 const bootstrapPassword = secret(),
   ddlPassword = secret(),
+  seedPassword = secret(),
   appPassword = secret();
 function docker(args, options = {}) {
   return execFileSync('docker', ['--host=unix:///var/run/docker.sock', ...args], {
@@ -85,7 +87,7 @@ function docker(args, options = {}) {
     ...options,
   }).trim();
 }
-let api, db, container;
+let api, db, fixtures, container;
 const interrupted = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
@@ -153,6 +155,7 @@ try {
     return url;
   }
   const ddlUrl = connection(migrator, ddlPassword);
+  const seedUrl = connection(seed, seedPassword);
   const appUrl = connection(app, appPassword);
   const sql = (input, target = database) =>
     docker(
@@ -191,12 +194,14 @@ try {
   assert.equal(sql(probe), [database, bootstrap, '180007', 0].join('|'));
   // Only local psql uses the bootstrap role. Pass SQL on stdin, never in argv.
   sql(`CREATE ROLE ${migrator} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '${ddlPassword}';
-       CREATE ROLE ${app} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '${appPassword}';
+       CREATE ROLE ${seed} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '${seedPassword}';
+       CREATE ROLE ${app} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '${appPassword}';
+       REVOKE CONNECT ON DATABASE postgres, template0, template1 FROM PUBLIC;
        REVOKE ALL ON DATABASE ${database} FROM PUBLIC;
-       GRANT CONNECT ON DATABASE ${database} TO ${migrator}, ${app};
+       GRANT CONNECT ON DATABASE ${database} TO ${migrator}, ${seed}, ${app};
        REVOKE CREATE ON SCHEMA public FROM PUBLIC;
        GRANT USAGE, CREATE ON SCHEMA public TO ${migrator};
-       GRANT USAGE ON SCHEMA public TO ${app};`);
+       GRANT USAGE ON SCHEMA public TO ${seed}, ${app};`);
   const ddl = new PrismaClient({ datasourceUrl: ddlUrl });
   try {
     assert.deepEqual(await ddl.$queryRawUnsafe(probe), [
@@ -246,7 +251,9 @@ try {
       rmSync(stage, { recursive: true, force: true });
     }
     assert.equal(sql('SELECT to_regclass(\'public."Session"\') IS NULL'), 't');
-    sql(`SET ROLE ${migrator};
+    sql(`GRANT SELECT, INSERT ON "User","Ad","Review","Notification" TO ${seed};
+      GRANT DELETE, UPDATE (name,"passwordHash") ON "User" TO ${seed};
+      SET ROLE ${seed};
       INSERT INTO "User" (id,email,"passwordHash",name,role) VALUES
         ('fixture','fixture@example.invalid','disabled','Fixture','CUSTOMER'),
         ('other','other@example.invalid','disabled','Other','CUSTOMER');
@@ -331,7 +338,18 @@ try {
     await fresh.$disconnect();
   }
 
-  sql(`GRANT SELECT,INSERT,UPDATE,DELETE ON "User","Ad","Review","Notification" TO ${app};`);
+  sql(`GRANT SELECT, INSERT ON "Session" TO ${seed};
+    GRANT SELECT, INSERT ON "User","Ad","Review","Notification" TO ${app};
+    GRANT UPDATE (role) ON "User" TO ${app};
+    GRANT UPDATE ("isFulfilled"), DELETE ON "Ad" TO ${app};
+    GRANT UPDATE ("isRead") ON "Notification" TO ${app};
+    REVOKE EXECUTE ON FUNCTION public.revoke_sessions_on_role_change(),
+      public.prevent_session_revocation_change() FROM PUBLIC;`);
+  fixtures = new PrismaClient({ datasourceUrl: seedUrl });
+  assert.deepEqual(
+    await fixtures.$queryRaw`SELECT current_user::text AS name, current_database()::text AS db`,
+    [{ name: seed, db: database }],
+  );
   sql(`GRANT SELECT, INSERT, UPDATE ("revokedAt") ON public."Session" TO ${app};`);
   db = new PrismaClient({ datasourceUrl: appUrl });
   const [role] = await db.$queryRaw`SELECT current_user::text AS name,
@@ -363,7 +381,7 @@ try {
   });
   const original = sessionData(fixture.id);
   const past = new Date('2020-01-01T00:00:00Z');
-  await db.session.createMany({
+  await fixtures.session.createMany({
     data: [
       original,
       sessionData(fixture.id),
@@ -375,7 +393,9 @@ try {
   await assert.rejects(db.session.create({ data: sessionData('missing') }), { code: 'P2003' });
   const sessions = (client) => client.session.findMany({ orderBy: { id: 'asc' } });
   const initial = await sessions(db);
-  await db.user.update({ where: fixture, data: { name: 'Changed' } });
+  const { verifyRuntime } = await import('./runtime-rights.mjs');
+  await verifyRuntime(db, sql, { app, database, seed, migrator, bootstrap });
+  await fixtures.user.update({ where: fixture, data: { name: 'Changed' } });
   await db.user.update({ where: fixture, data: { role: 'CUSTOMER' } });
   assert.deepEqual(await sessions(db), initial);
   const promote = (client) => client.user.update({ where: fixture, data: { role: 'ADMIN' } });
@@ -412,7 +432,7 @@ try {
     promoted,
   );
   await db.ad.delete({ where: { id: 'ad' } });
-  await db.user.delete({ where: fixture });
+  await fixtures.user.delete({ where: fixture });
   assert.equal(await db.session.count(), 1);
   assert.equal(
     sql(`SELECT NOT p.prosecdef AND t.tgenabled='O'
@@ -435,18 +455,18 @@ try {
       revokedAt: past,
     });
   }
-  await db.user.delete({ where: { id: 'other' } });
+  await fixtures.user.delete({ where: { id: 'other' } });
   console.log('First and identical revocations accepted; clearing and replacing rejected');
   assert.equal(await db.session.count(), 0);
   console.log('Session grants, unique hash, FK, CASCADE, role round trip and rollback OK');
   // Only after the disposable DB, API grants and trigger checks have passed.
   const { runSessionTests } = await import('./session-tests.mjs');
   const { runSessionRaces } = await import('./session-races.mjs');
-  await runSessionTests(db);
+  await runSessionTests(db, 'postgresql', fixtures);
   const firstClient = new PrismaClient({ datasourceUrl: appUrl });
   const secondClient = new PrismaClient({ datasourceUrl: appUrl });
   try {
-    await runSessionRaces(db, firstClient, secondClient);
+    await runSessionRaces(db, firstClient, secondClient, fixtures);
   } finally {
     await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()]);
   }
@@ -466,13 +486,16 @@ try {
       (value) =>
         !value.includes(bootstrap) &&
         !value.includes(bootstrapPassword) &&
+        !value.includes(seedPassword) &&
+        !value.includes(seed) &&
+        !value.includes(migrator) &&
         !value.includes(ddlPassword),
     ),
     'Privileged credentials in API environment',
   );
   console.log('Restricted API role verified; no bootstrap or migration credentials');
   const { runSessionHttp } = await import('./session-http.mjs');
-  await runSessionHttp(db, appUrl, interrupted.signal);
+  await runSessionHttp(db, appUrl, interrupted.signal, fixtures);
   api = spawn(process.execPath, ['dist/index.js'], { stdio: 'inherit', env: apiEnv });
   await ready(
     async () => {
@@ -637,8 +660,8 @@ try {
   assert.equal(supplier.user.role, 'SUPPLIER');
   await call('GET', '/notifications/' + b.id, 200, supplier.cookie);
   await call('GET', '/users', 403, supplier.cookie);
-  await db.ad.create({ data: { ...data, authorId: a.id } });
-  await db.user.delete({ where: { id: a.id } });
+  await fixtures.ad.create({ data: { ...data, authorId: a.id } });
+  await fixtures.user.delete({ where: { id: a.id } });
   await call('GET', inbox, 401, a.cookie);
   console.log('Role changes require login; deleted user rejected');
   assert.equal(await db.review.count(), 0);
@@ -656,7 +679,7 @@ try {
     await stopApi();
   } finally {
     try {
-      await db?.$disconnect();
+      await Promise.all([db?.$disconnect(), fixtures?.$disconnect()]);
     } finally {
       if (container) {
         docker(['rm', '-fv', container]);

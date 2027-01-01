@@ -34,10 +34,10 @@ function participant(client, hold) {
   };
 }
 
-async function race(observer, firstClient, secondClient, operation, createFirst) {
+async function race(observer, firstClient, secondClient, operation, createFirst, fixtures) {
   const email = randomUUID() + '@example.invalid';
   const password = randomBytes(24).toString('hex');
-  const { id } = await observer.user.create({
+  const { id } = await fixtures.user.create({
     data: {
       email,
       name: 'Concurrent',
@@ -88,18 +88,18 @@ async function race(observer, firstClient, secondClient, operation, createFirst)
         ' OK',
     );
   } finally {
-    await observer.user.deleteMany({ where: { id } });
+    await fixtures.user.deleteMany({ where: { id } });
   }
 }
 
-export async function runSessionRaces(observer, first, second) {
+export async function runSessionRaces(observer, first, second, fixtures) {
   for (const operation of ['role', 'revoke']) {
     for (const createFirst of [true, false])
-      await race(observer, first, second, operation, createFirst);
+      await race(observer, first, second, operation, createFirst, fixtures);
   }
 
   for (const scenario of ['logout', 'action-first', 'role', 'logout-all', 'expiry', 'cross-role']) {
-    await protectedRace(observer, first, second, scenario);
+    await protectedRace(observer, first, second, scenario, fixtures);
   }
 }
 
@@ -150,7 +150,7 @@ async function contend(observer, first, second, start, follow, onBlocked) {
 
 // The leading transaction holds its writes open. A stale pre-lock snapshot
 // must not authorize the follower once the observed blocker commits.
-async function protectedRace(db, left, right, scenario) {
+async function protectedRace(db, left, right, scenario, fixtures) {
   const first = participant(left, true),
     second = participant(right, false);
   const ids = [randomUUID(), randomUUID()];
@@ -159,7 +159,7 @@ async function protectedRace(db, left, right, scenario) {
   const tokens = ids.map(() => randomBytes(32).toString('base64url'));
   const title = randomUUID();
   try {
-    await db.user.createMany({
+    await fixtures.user.createMany({
       data: ids.map((id) => ({
         id,
         name: 'Admin fixture',
@@ -169,7 +169,7 @@ async function protectedRace(db, left, right, scenario) {
       })),
     });
     const deadline = Date.now() + (expiry ? 3000 : 60000);
-    await db.session.createMany({
+    await fixtures.session.createMany({
       data: ids.map((userId, i) => ({
         id: userId,
         userId,
@@ -248,6 +248,6 @@ async function protectedRace(db, left, right, scenario) {
     }
     console.log('Observed PostgreSQL protected lock wait: ' + scenario + ' OK');
   } finally {
-    await db.user.deleteMany({ where: { id: { in: ids } } });
+    await fixtures.user.deleteMany({ where: { id: { in: ids } } });
   }
 }

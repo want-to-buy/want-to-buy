@@ -4,12 +4,12 @@ import { mock } from 'node:test';
 import bcrypt from 'bcryptjs';
 import { createSessionService } from '../dist/services/session.js';
 
-export async function runSessionTests(db, mode = 'postgresql') {
+export async function runSessionTests(db, mode = 'postgresql', fixtures = db) {
   const service = createSessionService(db, mode);
   const password = randomBytes(24).toString('hex');
   const email = randomUUID() + '@example.invalid';
   const passwordHash = await bcrypt.hash(password, 4);
-  const { id } = await db.user.create({
+  const { id } = await fixtures.user.create({
     data: { email, passwordHash, name: 'Session test', role: 'CUSTOMER' },
     select: { id: true },
   });
@@ -114,7 +114,7 @@ export async function runSessionTests(db, mode = 'postgresql') {
     assert.deepEqual((await record(a)).revokedAt, revoked);
 
     const stalePassword = await verify();
-    await db.user.update({ where, data: { passwordHash: await bcrypt.hash(password, 4) } });
+    await fixtures.user.update({ where, data: { passwordHash: await bcrypt.hash(password, 4) } });
     assert.ok(!(await service.createSession(stalePassword)));
     const staleRole = await verify();
     await db.user.update({ where, data: { role: 'SUPPLIER' } });
@@ -157,7 +157,7 @@ export async function runSessionTests(db, mode = 'postgresql') {
     assert.equal(await db.user.count({ where: { email: rollbackEmail } }), 0);
     console.log('Proof TTL before and after lock and registration rollback OK');
     const removed = await verify();
-    await db.user.delete({ where });
+    await fixtures.user.delete({ where });
     await invalid(live.token);
     assert.ok(!(await service.createSession(removed)));
     assert.equal(await count(), 0);
@@ -166,6 +166,6 @@ export async function runSessionTests(db, mode = 'postgresql') {
         ': session tokens, expiry boundary, revocations, stale proofs, DB failure, rollback and deletion OK',
     );
   } finally {
-    await db.user.deleteMany({ where });
+    await fixtures.user.deleteMany({ where });
   }
 }

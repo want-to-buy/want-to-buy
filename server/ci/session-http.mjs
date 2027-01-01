@@ -88,7 +88,7 @@ async function checkPolicies(env) {
   console.log('Secure cookie profile, startup restrictions and DB outage responses OK');
 }
 
-export async function runSessionHttp(db, url, signal) {
+export async function runSessionHttp(db, url, signal, fixtures = db) {
   const sqlite = url.startsWith('file:');
   const port = sqlite ? '31919' : '31918';
   const origin = 'http://127.0.0.1:' + port;
@@ -339,7 +339,7 @@ export async function runSessionHttp(db, url, signal) {
     await call('POST', '/auth/logout-all', 401, second);
     const expired = randomBytes(32).toString('base64url');
     tokens.push(expired);
-    await db.session.create({
+    await fixtures.session.create({
       data: {
         userId: id,
         tokenHash: createHash('sha256').update(expired).digest('hex'),
@@ -377,7 +377,7 @@ export async function runSessionHttp(db, url, signal) {
     await Promise.race([exited, wait(3000, undefined, { ref: false })]);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
-    await db.user.deleteMany({ where: { id: { in: users } } });
+    await fixtures.user.deleteMany({ where: { id: { in: users } } });
     assert.ok(
       !logs.includes(secret) && tokens.every((t) => !logs.includes(t)),
       'Sensitive data in API output',
