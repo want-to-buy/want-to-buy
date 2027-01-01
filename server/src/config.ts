@@ -113,7 +113,7 @@ export function getSessionProfile(env: NodeJS.ProcessEnv = process.env, playwrig
 type ConfiguredProfile = ReturnType<typeof getSessionProfile>;
 export type SessionProfile =
   | ConfiguredProfile
-  | (Omit<ConfiguredProfile, 'proxy'> & {
+  | (Omit<ConfiguredProfile, 'proxy' | 'port'> & {
       readonly proxy: 'unix';
       readonly secure: true;
       readonly sqlite: false;

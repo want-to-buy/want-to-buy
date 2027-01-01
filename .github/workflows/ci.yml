@@ -78,6 +78,10 @@ jobs:
         working-directory: server
         run: npm run build
 
+      - name: Verify guarded production startup
+        working-directory: server
+        run: node ci/production-tests.mjs
+
   postgres:
     name: PostgreSQL integration
     runs-on: ubuntu-latest
