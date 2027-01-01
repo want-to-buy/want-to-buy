@@ -21,8 +21,20 @@ import { ArrowUpDown } from 'lucide-react';
 type SortOption = 'newest' | 'oldest' | 'urgency';
 
 export default function App() {
+  const { user, status } = useAuth();
+  if (status === 'loading')
+    return (
+      <div role="status" className="p-8 text-center">
+        Проверяем сессию…
+      </div>
+    );
+  // A different identity must never inherit modals, drafts or notifications.
+  return <Board key={JSON.stringify([user?.id, user?.role])} />;
+}
+
+function Board() {
   const prefersReducedMotion = useReducedMotion();
-  const { user, isLoading: isAuthLoading } = useAuth();
+  const { user, status, message, refresh } = useAuth();
 
   const [ads, setAds] = useState<Ad[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -100,6 +112,10 @@ export default function App() {
   }, [ads, searchQuery, selectedCategory, sortBy, showFulfilled]);
 
   const handleAddAd = async (adData: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) => {
+    if (!user) {
+      setShowAuth(true);
+      return;
+    }
     setActionError(null);
     try {
       const newAd = await addAd(adData);
@@ -114,6 +130,10 @@ export default function App() {
   };
 
   const handleToggleFulfilled = async (id: string) => {
+    if (!user) {
+      setShowAuth(true);
+      return;
+    }
     setActionError(null);
     try {
       await toggleFulfilled(id);
@@ -130,6 +150,10 @@ export default function App() {
   };
 
   const handleDelete = async (id: string) => {
+    if (!user) {
+      setShowAuth(true);
+      return;
+    }
     setActionError(null);
     try {
       await deleteAd(id);
@@ -141,20 +165,12 @@ export default function App() {
     }
   };
 
-  if (isAuthLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-50 via-indigo-50/30 to-purple-50/20 text-gray-500">
-        Загрузка...
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-indigo-50/30 to-purple-50/20">
       <Header
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        onNewAd={() => setShowForm(true)}
+        onNewAd={() => (user ? setShowForm(true) : setShowAuth(true))}
         totalAds={ads.length}
         onAuthClick={() => setShowAuth(true)}
         onProfileClick={() => setShowProfile(true)}
@@ -163,6 +179,16 @@ export default function App() {
         unreadCount={unreadCount}
       />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {message && (
+          <div role="alert" className="mb-4 rounded-xl bg-amber-50 p-3 text-amber-950">
+            {message}
+            {status === 'unavailable' && (
+              <button className="ml-3 underline" onClick={() => void refresh()}>
+                Проверить снова
+              </button>
+            )}
+          </div>
+        )}
         {loadError && (
           <div
             role="alert"
@@ -337,7 +363,14 @@ export default function App() {
             animate={{ opacity: 1 }}
             exit={prefersReducedMotion ? undefined : { opacity: 0 }}
           >
-            <AdModal ad={selectedAd} onClose={() => setSelectedAd(null)} />
+            <AdModal
+              onLogin={() => {
+                setSelectedAd(null);
+                setShowAuth(true);
+              }}
+              ad={selectedAd}
+              onClose={() => setSelectedAd(null)}
+            />
           </motion.div>
         )}
       </AnimatePresence>

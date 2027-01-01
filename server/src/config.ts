@@ -34,7 +34,7 @@ export function getPort(): number {
   return port;
 }
 
-export function getSessionProfile(env: NodeJS.ProcessEnv = process.env) {
+export function getSessionProfile(env: NodeJS.ProcessEnv = process.env, playwright = false) {
   const {
     WTB_AUTH_MODE: mode,
     WTB_SESSION_HTTP: allowHttp,
@@ -51,7 +51,9 @@ export function getSessionProfile(env: NodeJS.ProcessEnv = process.env) {
     url.hostname !== '127.0.0.1' ||
     url.protocol !== (http ? 'http:' : 'https:') ||
     (allowHttp !== undefined && !http) ||
-    (http && origin !== 'http://127.0.0.1:' + Number(env.PORT || 3001))
+    (playwright
+      ? !http || env.PORT !== '3002' || origin !== 'http://127.0.0.1:4173'
+      : http && origin !== 'http://127.0.0.1:' + Number(env.PORT || 3001))
   )
     throw new Error('Invalid session test origin');
   let db: URL;
@@ -61,7 +63,14 @@ export function getSessionProfile(env: NodeJS.ProcessEnv = process.env) {
     throw new Error('Invalid test database configuration');
   }
   const sqlite = db.protocol === 'file:';
-  if (
+  if (playwright) {
+    if (
+      !sqlite ||
+      env.DATABASE_URL !== 'file:' + process.cwd().replaceAll('\\', '/') + '/playwright.db' ||
+      !/\/\.playwright\/node_modules\/wtb-e2e-[\w-]+\/playwright\.db$/.test(db.pathname)
+    )
+      throw new Error('Unexpected Playwright database');
+  } else if (
     db.hash ||
     db.search ||
     (sqlite

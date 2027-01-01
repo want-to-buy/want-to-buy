@@ -1,3 +1,4 @@
+import { isolated, headers } from './session';
 import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 
@@ -8,9 +9,10 @@ test('user can create, filter, fulfill and delete their own ad', async ({ page, 
   const password = randomUUID();
   const title = `E2E iPhone ${id}`;
   // Fail before registration if the preview proxy is pointing at a regular API.
-  const health = await request.get('/api/health');
-  expect(health.headers()['x-wtb-e2e']).toBe('sqlite');
+  await isolated(request);
   const registration = await request.post('/api/auth/register', {
+    headers,
+    maxRedirects: 0,
     data: { name, email, password, role: 'CUSTOMER' },
   });
   expect(registration.status()).toBe(201);
@@ -34,6 +36,7 @@ test('user can create, filter, fulfill and delete their own ad', async ({ page, 
   await dialog.getByRole('button', { name: 'Опубликовать объявление' }).click();
   const response = await created;
   expect(response.status()).toBe(201);
+  expect(response.request().headers()['x-wtb-csrf']).toBe('1');
   const ad = await response.json();
   expect(ad).toMatchObject({ authorId: user.id, title, category: 'other', isFulfilled: false });
   const card = page.locator(`article[data-ad-id="${ad.id}"]`);

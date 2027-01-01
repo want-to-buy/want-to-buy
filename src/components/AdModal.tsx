@@ -9,11 +9,12 @@ import { createReview } from '../utils/storage';
 import { StarRatingInput } from './StarRating';
 
 interface AdModalProps {
+  onLogin?: () => void;
   ad: Ad;
   onClose: () => void;
 }
 
-export default function AdModal({ ad, onClose }: AdModalProps) {
+export default function AdModal({ ad, onClose, onLogin }: AdModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
   const { user } = useAuth();
@@ -148,6 +149,11 @@ export default function AdModal({ ad, onClose }: AdModalProps) {
             </div>
           )}
 
+          {!user && ad.authorId && onLogin && (
+            <button className="font-medium text-indigo-700" onClick={onLogin}>
+              Войти, чтобы оставить отзыв
+            </button>
+          )}
           {canReview && (
             <form
               onSubmit={handleSubmitReview}

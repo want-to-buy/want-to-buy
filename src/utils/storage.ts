@@ -1,127 +1,30 @@
-import { Ad, Review, User, Notification } from '../types';
+import type { Ad, Review, User, Notification } from '../types';
+import { api } from './http';
 
-const API_URL = '/api/ads';
-
-function getAuthHeaders(): HeadersInit {
-  const token = localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const data = await response.json();
-    if (data && typeof data.error === 'string') return data.error;
-  } catch {
-    // тело ответа не JSON или пустое — используем сообщение по умолчанию
-  }
-  return fallback;
-}
-
-export async function getAds(): Promise<Ad[]> {
-  const response = await fetch(API_URL);
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to fetch ads'));
-  const data = await response.json();
-  return data as Ad[];
-}
-
-export async function addAd(ad: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>): Promise<Ad> {
-  const response = await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify(ad),
-  });
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to create ad'));
-  return response.json();
-}
-
-export async function toggleFulfilled(id: string): Promise<void> {
-  const response = await fetch(`${API_URL}/${id}/toggle`, {
-    method: 'PATCH',
-    headers: { ...getAuthHeaders() },
-  });
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to toggle ad'));
-}
-
-export async function deleteAd(id: string): Promise<void> {
-  const response = await fetch(`${API_URL}/${id}`, {
-    method: 'DELETE',
-    headers: { ...getAuthHeaders() },
-  });
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to delete ad'));
-}
-
-export async function getUserAds(userId: string): Promise<Ad[]> {
-  const response = await fetch(`/api/users/${userId}/ads`);
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to fetch user ads'));
-  return response.json();
-}
-
-export async function createReview(data: {
+export const getAds = () => api<Ad[]>('/api/ads');
+export const addAd = (ad: Omit<Ad, 'id' | 'createdAt' | 'isFulfilled'>) =>
+  api<Ad>('/api/ads', 'POST', ad);
+export const toggleFulfilled = async (id: string) => {
+  await api('/api/ads/' + id + '/toggle', 'PATCH');
+};
+export const deleteAd = (id: string) => api<void>('/api/ads/' + id, 'DELETE');
+export const getUserAds = (userId: string) => api<Ad[]>('/api/users/' + userId + '/ads');
+export const createReview = (data: {
   rating: number;
   comment: string;
   targetId: string;
   adId: string | null;
-}): Promise<Review> {
-  const response = await fetch('/api/reviews', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify(data),
-  });
-  if (!response.ok) {
-    throw new Error(await parseErrorMessage(response, 'Failed to create review'));
-  }
-  return response.json();
-}
-
-export async function getUserReviews(userId: string): Promise<Review[]> {
-  const response = await fetch(`/api/users/${userId}/reviews`);
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to fetch reviews'));
-  return response.json();
-}
-
-export async function getAllUsers(): Promise<User[]> {
-  const response = await fetch('/api/users', { headers: { ...getAuthHeaders() } });
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to fetch users'));
-  return response.json();
-}
-
-export async function updateUserRole(
-  id: string,
-  role: 'USER' | 'ADMIN' | 'CUSTOMER' | 'SUPPLIER',
-): Promise<User> {
-  const response = await fetch(`/api/users/${id}/role`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify({ role }),
-  });
-  if (!response.ok)
-    throw new Error(await parseErrorMessage(response, 'Failed to update user role'));
-  return response.json();
-}
-// === Уведомления ===
-export async function sendBroadcast(title: string, message: string): Promise<void> {
-  const response = await fetch('/api/notifications/broadcast', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify({ title, message }),
-  });
-  if (!response.ok) throw new Error(await parseErrorMessage(response, 'Failed to broadcast'));
-}
-
-export async function getUserNotifications(userId: string): Promise<Notification[]> {
-  const response = await fetch(`/api/notifications/${userId}`, {
-    headers: { ...getAuthHeaders() },
-  });
-  if (!response.ok)
-    throw new Error(await parseErrorMessage(response, 'Failed to fetch notifications'));
-  return response.json();
-}
-
-export async function markNotificationRead(id: string): Promise<void> {
-  const response = await fetch(`/api/notifications/${id}/read`, {
-    method: 'PATCH',
-    headers: { ...getAuthHeaders() },
-  });
-  if (!response.ok)
-    throw new Error(await parseErrorMessage(response, 'Failed to mark notification as read'));
-}
+}) => api<Review>('/api/reviews', 'POST', data);
+export const getUserReviews = (userId: string) =>
+  api<Review[]>('/api/users/' + userId + '/reviews');
+export const getAllUsers = () => api<User[]>('/api/users');
+export const updateUserRole = (id: string, role: 'USER' | 'ADMIN' | 'CUSTOMER' | 'SUPPLIER') =>
+  api<User>('/api/users/' + id + '/role', 'PATCH', { role });
+export const sendBroadcast = async (title: string, message: string) => {
+  await api('/api/notifications/broadcast', 'POST', { title, message });
+};
+export const getUserNotifications = (userId: string) =>
+  api<Notification[]>('/api/notifications/' + userId);
+export const markNotificationRead = async (id: string) => {
+  await api('/api/notifications/' + id + '/read', 'PATCH');
+};

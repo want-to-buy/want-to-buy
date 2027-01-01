@@ -20,6 +20,9 @@ writeFileSync('package.json', '{"private":true}', { flag: 'wx' });
 Object.assign(process.env, {
   DATABASE_URL: 'file:' + database.replaceAll('\\', '/'),
   PORT: '3002',
+  WTB_AUTH_MODE: 'session',
+  WTB_SESSION_ORIGIN: 'http://127.0.0.1:4173',
+  WTB_SESSION_HTTP: 'loopback',
   ALLOWED_ORIGINS: 'http://127.0.0.1:4173',
   JWT_SECRET: '',
   PRISMA_GENERATE_SKIP_AUTOINSTALL: '1',

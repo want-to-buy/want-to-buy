@@ -117,6 +117,13 @@ describe('App', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     globalThis.fetch = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/auth/me')
+        return Promise.resolve(
+          Response.json({
+            user: { id: '1', email: 'test@example.invalid', name: 'Test', role: 'CUSTOMER' },
+          }),
+        );
+      if (url === '/api/notifications/1') return Promise.resolve(Response.json([]));
       if (url === '/api/ads' && (!options || options.method === 'GET')) {
         return Promise.resolve({ ok: true, json: async () => SAMPLE_ADS } as Response);
       }
@@ -133,7 +140,7 @@ describe('App', () => {
         return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
       }
       if (options?.method === 'DELETE') {
-        return Promise.resolve({ ok: true } as Response);
+        return Promise.resolve({ ok: true, status: 204 } as Response);
       }
       return Promise.reject(new Error('Unknown URL: ' + url));
     });
@@ -141,7 +148,7 @@ describe('App', () => {
 
   it('renders header, sample ads and footer', async () => {
     renderApp();
-    expect(screen.getByRole('heading', { name: 'Хочу Купить!' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Хочу Купить!' })).toBeInTheDocument();
 
     expect(await screen.findByText('6 объявлений')).toBeInTheDocument();
     expect(await screen.findByText('Ищу MacBook Pro M2')).toBeInTheDocument();

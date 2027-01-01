@@ -9,6 +9,7 @@ import {
   XCircle,
   Send,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 import { getAds, getAllUsers, updateUserRole, sendBroadcast } from '../utils/storage';
 import { Ad, User } from '../types';
@@ -18,6 +19,7 @@ interface AdminModalProps {
 }
 
 export default function AdminModal({ onClose }: AdminModalProps) {
+  const { user: current, refresh } = useAuth();
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
 
@@ -58,6 +60,10 @@ export default function AdminModal({ onClose }: AdminModalProps) {
     setRoleError(null);
     try {
       const updated = await updateUserRole(user.id, newRole);
+      if (user.id === current?.id) {
+        await refresh();
+        return;
+      }
       setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: updated.role } : u)));
     } catch (err) {
       console.error(err);

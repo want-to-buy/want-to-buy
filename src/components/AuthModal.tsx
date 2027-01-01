@@ -10,7 +10,7 @@ interface AuthModalProps {
 export default function AuthModal({ onClose }: AuthModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
-  const { login } = useAuth();
+  const { login, register } = useAuth();
 
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
@@ -25,23 +25,9 @@ export default function AuthModal({ onClose }: AuthModalProps) {
     setError('');
     setIsLoading(true);
 
-    const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
-    const body = isLogin ? { email, password } : { email, password, name, role };
-
     try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Ошибка авторизации');
-      }
-
-      login(data.token, data.user);
+      if (isLogin) await login({ email, password });
+      else await register({ email, password, name, role });
       onClose();
     } catch (err: unknown) {
       if (err instanceof Error) setError(err.message);

@@ -22,7 +22,25 @@ export default function ProfileModal({
 }: ProfileModalProps) {
   const dialogRef = useDialogA11y(onClose);
   const titleId = useId();
-  const { user, logout } = useAuth();
+  const { user, logout, logoutAll } = useAuth();
+  const [leaving, setLeaving] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+  async function leave(all: boolean) {
+    if (leaving || (all && !window.confirm('Выйти из аккаунта на всех устройствах, включая это?')))
+      return;
+    setLeaving(true);
+    setLogoutError('');
+    try {
+      await (all ? logoutAll() : logout());
+      onClose();
+    } catch (error) {
+      setLogoutError(
+        'Выход не подтверждён. ' + (error instanceof Error ? error.message : 'Попробуйте ещё раз.'),
+      );
+    } finally {
+      setLeaving(false);
+    }
+  }
 
   const [ads, setAds] = useState<Ad[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -93,10 +111,8 @@ export default function ProfileModal({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => {
-                logout();
-                onClose();
-              }}
+              disabled={leaving}
+              onClick={() => void leave(false)}
               className="flex items-center gap-2 text-red-600 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm font-medium"
             >
               <LogOut className="w-4 h-4" /> Выйти
@@ -112,6 +128,18 @@ export default function ProfileModal({
         </div>
 
         <div className="p-6 space-y-8">
+          <button
+            disabled={leaving}
+            onClick={() => void leave(true)}
+            className="text-sm text-red-700 underline"
+          >
+            Выйти на всех устройствах
+          </button>
+          {logoutError && (
+            <p role="alert" className="text-red-700">
+              {logoutError}
+            </p>
+          )}
           {loadError && (
             <div
               role="alert"

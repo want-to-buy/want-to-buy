@@ -30,7 +30,10 @@ describe('storage API', () => {
     } as Response);
 
     const result = await getAds();
-    expect(globalThis.fetch).toHaveBeenCalledWith('/api/ads');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/ads',
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    );
     expect(result).toHaveLength(1);
     expect(result[0].title).toBe('Test');
   });
@@ -58,7 +61,7 @@ describe('storage API', () => {
   });
 
   it('toggleFulfilled sends PATCH request', async () => {
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce({ ok: true } as Response);
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({}));
     await toggleFulfilled('123');
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/ads/123/toggle',
@@ -67,7 +70,7 @@ describe('storage API', () => {
   });
 
   it('deleteAd sends DELETE request', async () => {
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce({ ok: true } as Response);
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
     await deleteAd('123');
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/ads/123',

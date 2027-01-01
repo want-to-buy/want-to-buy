@@ -18,13 +18,13 @@ import {
 const app = express();
 app.set('trust proxy', 'loopback');
 const prisma = new PrismaClient();
-const profile = getSessionProfile();
 const PORT = getPort();
 // The normal entry point must never advertise a test database based on env alone.
 const isE2E =
   process.env.NODE_ENV === 'test' &&
   process.env.WTB_E2E === '1' &&
   process.argv[1] === fileURLToPath(new URL('../e2e-api.mjs', import.meta.url));
+const profile = getSessionProfile(process.env, isE2E);
 const allowedOrigins = getAllowedOrigins();
 
 app.disable('x-powered-by');
@@ -57,7 +57,11 @@ if (session) app.use('/api/auth', session.router);
 else app.use('/api/auth', authLimiter, authRoutes);
 
 app.get('/api/health', (req, res) => {
-  if (isE2E) res.set('X-WTB-E2E', 'sqlite');
+  if (isE2E && profile?.sqlite) {
+    res.set('X-WTB-E2E', 'sqlite');
+    res.set('X-WTB-Auth', 'session');
+    res.set('X-WTB-Fixture', process.cwd().split(/[\\/]/).pop()!);
+  }
   res.json({ status: 'ok', message: 'API is running' });
 });
 
