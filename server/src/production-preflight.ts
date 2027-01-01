@@ -11,7 +11,7 @@ export async function preflight(db: PrismaClient) {
  ('Session','revokedAt','id tokenHash userId createdAt expiresAt revokedAt'),
  ('_prisma_migrations','','')
  ), objects AS (
- SELECT c.oid, e.*, e.tbl <> '_prisma_migrations' AS app
+ SELECT c.oid,c.relowner, e.*, e.tbl <> '_prisma_migrations' AS app
  FROM pg_catalog.pg_class c JOIN expected e ON c.relname=e.tbl
  WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND NOT c.relrowsecurity
  ), cols AS (
@@ -33,7 +33,11 @@ export async function preflight(db: PrismaClient) {
  AND has_database_privilege(oid,'CONNECT'))
  AND has_schema_privilege('public','USAGE') AND NOT has_schema_privilege('public','USAGE WITH GRANT OPTION')
  AND NOT EXISTS(SELECT FROM pg_catalog.pg_namespace WHERE has_schema_privilege(oid,'CREATE'))
- AND (SELECT count(*)=6 FROM objects)
+ AND (SELECT count(*)=6 AND count(DISTINCT relowner)=1 FROM objects)
+ AND NOT EXISTS(SELECT FROM objects o JOIN pg_catalog.pg_roles r ON r.oid=o.relowner
+ WHERE r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolreplication)
+ AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc p WHERE p.pronamespace='public'::regnamespace
+ AND p.proowner NOT IN (SELECT relowner FROM objects))
  AND NOT EXISTS(SELECT FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace
  AND relkind IN ('r','p','m','v','f','S') AND oid NOT IN (SELECT oid FROM objects))
  AND NOT EXISTS(SELECT FROM objects o CROSS JOIN LATERAL unnest(string_to_array(o.cols,' ')) AS wanted(key)

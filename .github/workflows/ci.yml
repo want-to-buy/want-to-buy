@@ -204,3 +204,77 @@ jobs:
           [[ "$cid" =~ ^[a-f0-9]{64}$ ]] || exit 1
           owned=$(docker --host=unix:///var/run/docker.sock ps -aq --no-trunc --filter "id=$cid" --filter "label=wtb.ci=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
           if [[ "$owned" == "$cid" ]]; then docker --host=unix:///var/run/docker.sock rm -fv "$cid"; fi
+
+  systemd:
+    name: Production systemd integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    env:
+      CHECKPOINT_DISABLE: '1'
+      PRISMA_GENERATE_SKIP_AUTOINSTALL: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '>=22.22.2 <23'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Check isolation before installing dependencies
+        run: node ci/postgres.mjs --preflight
+
+      - name: Install isolated HTTPS test tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl libnss3-tools acl
+          mkdir nginx-bin
+          apt-get download nginx
+          dpkg-deb -x nginx_*.deb nginx-bin
+          if [[ ! -x nginx-bin/usr/sbin/nginx ]]; then
+            apt-get download nginx-core
+            dpkg-deb -x nginx-core_*.deb nginx-bin
+          fi
+          nginx-bin/usr/sbin/nginx -v
+
+      - name: Build frontend and install Chromium
+        working-directory: ${{ github.workspace }}
+        run: |
+          npm ci
+          npm run build
+          npx --no-install playwright install --with-deps chromium
+
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Generate PostgreSQL client and build API
+        run: |
+          ./node_modules/.bin/prisma generate --schema prisma/schema.prisma
+          npm run build
+
+      - name: Verify production Session API with systemd, PostgreSQL and Chromium
+        timeout-minutes: 12
+        run: node ci/postgres.mjs --systemd
+
+      - name: Remove this job's container if interrupted
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          file="wtb-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.cid"
+          [[ -s "$file" ]] || exit 0
+          cid=$(cat "$file")
+          [[ "$cid" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          owned=$(docker --host=unix:///var/run/docker.sock ps -aq --no-trunc --filter "id=$cid" --filter "label=wtb.ci=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          if [[ "$owned" == "$cid" ]]; then docker --host=unix:///var/run/docker.sock rm -fv "$cid"; fi
+          remaining=$(docker --host=unix:///var/run/docker.sock ps -aq --no-trunc --filter "id=$cid")
+          [[ -z "$remaining" ]]
+
+      - name: Verify systemd cleanup and released ports even on interruption
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        run: node ci/systemd.mjs --cleanup

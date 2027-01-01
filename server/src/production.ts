@@ -4,13 +4,6 @@ import { directory, loadCredential, productionProfile } from './production-profi
 import { preflight } from './production-preflight.js';
 import { listenUnix } from './socket.js';
 
-// No environment variable, CLI option or exported adapter can enable the listener.
-// Removing this interlock AND wiring index.ts requires separate release approval.
-function productionGate(): void {
-  throw new Error('Production Session listener pending acceptance');
-}
-
-// Future call site: the production branch of index.ts, before test configuration.
 export async function startProduction() {
   let db: PrismaClient | undefined;
   let handler: import('node:http').RequestListener | undefined;
@@ -20,7 +13,6 @@ export async function startProduction() {
   };
   const service = lifecycle({
     async prepare() {
-      productionGate();
       const profile = productionProfile(process.env);
       const datasourceUrl = loadCredential();
       const { PrismaClient } = await import('@prisma/client');

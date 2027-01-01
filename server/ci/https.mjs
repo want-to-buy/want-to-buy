@@ -75,7 +75,7 @@ function cleanup() {
   console.log('HTTPS services, socket, temporary trust and keys removed OK');
 }
 
-function certificates(root, home) {
+export function certificates(root, home) {
   const ca = root + '/ca.crt',
     key = root + '/ca.key',
     leaf = root + '/leaf.key',
@@ -151,7 +151,7 @@ function certificates(root, home) {
   return readFileSync(ca);
 }
 
-function service(unit, user, args, ...command) {
+export function service(unit, user, args, ...command) {
   assert.ok(!lstatSync('/run/' + unit, { throwIfNoEntry: false }));
   sudo(
     'systemd-run',

@@ -1,0 +1,1026 @@
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  renameSync,
+  linkSync,
+  readdirSync,
+  copyFileSync,
+  cpSync,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+  mkdirSync,
+} from 'node:fs';
+import { request } from 'node:https';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as wait } from 'node:timers/promises';
+import { certificates, service } from './https.mjs';
+
+const env = process.env,
+  unit = 'wtb-session.service',
+  dir = '/run/wtb-session',
+  socket = dir + '/api.sock',
+  link = '/run/systemd/system/' + unit;
+const run = (bin, ...args) =>
+  execFileSync(bin, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 35000,
+  }).trim();
+const sudo = (...args) => run('sudo', '-n', ...args);
+const ctl = (...args) => sudo('systemctl', ...args);
+const prop = (key, name = unit) => run('systemctl', 'show', name, '-p', key, '--value');
+const stat = (p) => sudo('stat', '-c', '%d:%i:%u:%g:%a:%F', p);
+const absent = (p) => sudo('test', '!', '-e', p, '-a', '!', '-L', p);
+const marker = () => join(env.RUNNER_TEMP, 'wtb-systemd-owned');
+const user = 'wtb-api',
+  group = 'wtb-proxy';
+function guard() {
+  assert.ok(
+    process.platform === 'linux' &&
+      process.getuid() !== 0 &&
+      env.GITHUB_ACTIONS === 'true' &&
+      env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+      env.GITHUB_WORKFLOW === 'CI' &&
+      env.GITHUB_JOB === 'systemd' &&
+      env.GITHUB_REPOSITORY === 'want-to-buy/want-to-buy' &&
+      process.cwd() === join(env.GITHUB_WORKSPACE, 'server') &&
+      !('DATABASE_URL' in env) &&
+      !['.env', '../.env', 'prisma/.env'].some((p) => existsSync(p)),
+  );
+  assert.equal(readFileSync('/proc/1/comm', 'utf8').trim(), 'systemd');
+  assert.match(readFileSync('/etc/os-release', 'utf8'), /^VERSION_ID="24\.04"$/m);
+  assert.match(env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT, /^\d+-\d+$/);
+}
+export function verifyHost() {
+  guard();
+  assert.equal(
+    run('ss', '-Hltn', '( sport = :5432 or sport = :443 or sport = :8080 )'),
+    '',
+    'Occupied port',
+  );
+  for (const p of [link, dir, marker(), marker() + '.next', '/run/credentials/' + unit]) absent(p);
+  assert.equal(prop('LoadState'), 'not-found');
+  for (const [type, name] of [
+    ['passwd', user],
+    ['group', group],
+  ]) {
+    assert.throws(
+      () => run('getent', type, name),
+      (e) => e.status === 2,
+    );
+  }
+}
+const rootOf = (id) => '/opt/wtb-ci-' + id;
+
+const credential = '/run/credentials/' + unit;
+const runId = () => env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT;
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+const entry = (p) => lstatSync(p, { throwIfNoEntry: false });
+const identity = (p) => stat(p).split(':').slice(0, 2).join(':');
+function save(state, first = false) {
+  const file = marker(),
+    tmp = file + '.next';
+  if (first) absent(file);
+  else assert.equal(loadState().id, state.id);
+  writeFileSync(tmp, JSON.stringify(state), { flag: 'wx', mode: 0o600, flush: true });
+  if (first) {
+    linkSync(tmp, file);
+    unlinkSync(tmp);
+  } else renameSync(tmp, file);
+}
+function loadState() {
+  const meta = lstatSync(marker());
+  assert.ok(meta.isFile() && meta.uid === process.getuid() && (meta.mode & 0o777) === 0o600);
+  const state = JSON.parse(readFileSync(marker(), 'utf8'));
+  assert.match(state.id, /^[a-f0-9]{20}$/);
+  assert.equal(state.run, runId());
+  return state;
+}
+function present(p) {
+  try {
+    absent(p);
+    return false;
+  } catch (e) {
+    if (e.status !== 1) throw e;
+    stat(p);
+    return true;
+  }
+}
+function account(kind, name) {
+  try {
+    return run('getent', kind, name).split(':');
+  } catch (e) {
+    if (e.status === 2) return null;
+    throw e;
+  }
+}
+function scan(state, phase) {
+  let text;
+  try {
+    text = sudo(
+      'journalctl',
+      '--no-pager',
+      '-o',
+      'cat',
+      '-b',
+      '-u',
+      unit,
+      '-u',
+      'wtb-web-' + state.id + '.service',
+    );
+  } catch {
+    throw Error('Journal unavailable');
+  }
+  const candidates = text.match(/[a-f0-9]{64}|[A-Za-z0-9_-]{43}/g) ?? [];
+  assert.ok(
+    !candidates.some((value) => state.hashes.includes(digest(value))) &&
+      !/postgres(?:ql)?:\/\/|__Host-wtb_session=|Bearer\s|BEGIN .*PRIVATE KEY|[a-f0-9]{64}/i.test(
+        text.replace(/(?:[a-zA-Z0-9_.-]+\.service|\/opt\/wtb-ci-[a-f0-9]{20})/g, ''),
+      ),
+    'Journal pattern matched',
+  );
+  console.log('Journal sampled without raw output: ' + phase);
+  return text;
+}
+function cleanup() {
+  guard();
+  const tmp = marker() + '.next';
+  let tempFailed = false;
+  try {
+    if (entry(tmp)) {
+      const m = lstatSync(tmp);
+      assert.ok(m.isFile() && m.uid === process.getuid() && (m.mode & 0o777) === 0o600);
+      // No setup runs before the first marker is committed.
+      const pending = JSON.parse(readFileSync(tmp, 'utf8'));
+      assert.equal(pending.run, runId());
+      if (entry(marker())) assert.equal(pending.id, loadState().id);
+      unlinkSync(tmp);
+    }
+  } catch {
+    tempFailed = true;
+  }
+  if (!entry(marker())) {
+    assert.ok(!tempFailed, 'Unverified temporary marker');
+    return;
+  }
+  const state = loadState(),
+    { id, uid, gid } = state,
+    root = rootOf(id),
+    web = 'wtb-web-' + id;
+  const errors = tempFailed ? ['temporary marker'] : [];
+  const step = (label, fn) => {
+    try {
+      fn();
+      return true;
+    } catch {
+      errors.push(label);
+      return false;
+    }
+  };
+  step('journal-before', () => scan(state, 'before cleanup'));
+  const webGone = step('nginx', () => {
+    if (prop('LoadState', web + '.service') !== 'not-found') {
+      assert.ok(state.web);
+      assert.equal(prop('Description', web + '.service'), 'WTB-' + web);
+      ctl('stop', web + '.service');
+    }
+    absent('/run/' + web);
+    assert.equal(prop('LoadState', web + '.service'), 'not-found');
+  });
+  const apiGone = step('service', () => {
+    if (entry(link)) {
+      assert.ok(state.unit);
+      assert.equal(readlinkSync(link), root + '/' + unit);
+      if (state.link) assert.equal(identity(link), state.link);
+      assert.equal(identity(root + '/' + unit), state.unit);
+      const loaded = prop('LoadState');
+      if (loaded !== 'not-found') {
+        assert.equal(prop('Description'), 'WTB Session API ' + id);
+        ctl('stop', unit);
+        if (prop('ActiveState') === 'failed') ctl('reset-failed', unit);
+        assert.equal(prop('MainPID'), '0');
+      }
+      sudo('unlink', link);
+    }
+    if (state.unit) ctl('daemon-reload');
+    assert.equal(prop('LoadState'), 'not-found');
+    absent(link);
+    absent(credential);
+  });
+  const idle = step('processes', () => {
+    assert.ok(webGone && apiGone);
+    assert.ok(
+      !sudo('ps', '-eo', 'args=')
+        .split('\n')
+        .some(
+          (line) =>
+            line.startsWith(root + '/node ') ||
+            line.includes('nginx: master process ' + root + '/nginx'),
+        ),
+    );
+    if (uid) assert.ok(!run('ps', '-eo', 'uid=').split(/\s+/).includes(uid));
+  });
+  const dirGone = step('runtime', () => {
+    const staging = '/run/wtb-stage-' + id;
+    if (present(staging)) {
+      assert.equal(identity(staging), state.staging);
+      sudo('rmdir', staging);
+    }
+    absent(staging);
+    if (present(dir)) {
+      assert.ok(apiGone && state.directory);
+      if (
+        state.ownerTest &&
+        stat(dir) ===
+          state.directory.replace(':' + uid + ':' + gid + ':750:', ':0:' + gid + ':750:')
+      )
+        sudo('chown', user, dir);
+      assert.equal(stat(dir), state.directory);
+      const files = sudo('ls', '-A1', dir);
+      if (files) {
+        assert.equal(files, 'api.sock');
+        assert.equal(stat(socket), state.socket);
+        assert.ok(!run('ss', '-Hxl').includes(socket));
+        sudo('unlink', socket);
+      }
+      sudo('rmdir', dir);
+    }
+    absent(dir);
+    assert.ok(!run('ss', '-Hxl').includes(socket));
+  });
+  const rootGone = step('private-tree', () => {
+    if (entry(root)) {
+      let m = lstatSync(root);
+      if (
+        !state.runnerOwned &&
+        idle &&
+        m.isDirectory() &&
+        m.uid === 0 &&
+        m.ino === state.root &&
+        m.dev === state.dev
+      ) {
+        sudo('rmdir', root);
+        absent(root);
+        return;
+      }
+      assert.ok(
+        idle &&
+          m.isDirectory() &&
+          m.uid === process.getuid() &&
+          m.ino === state.root &&
+          m.dev === state.dev,
+      );
+      for (const name of readdirSync(root)) {
+        step('private-tree entry', () => {
+          assert.ok(state.entries.includes(name));
+          const path = join(root, name);
+          assert.equal(identity(path), state.nodes[name]);
+          if (name === 'bad' && entry(path + '/credentials')) {
+            assert.equal(identity(path + '/credentials'), state.bad);
+            sudo('chown', String(process.getuid()), path + '/credentials');
+            chmodSync(path + '/credentials', 0o700);
+          }
+          rmSync(path, { recursive: true });
+        });
+      }
+      assert.equal(lstatSync(root).ino, state.root);
+      sudo('rmdir', root);
+    }
+    absent(root);
+  });
+  const userGone = step('user', () => {
+    const u = account('passwd', user);
+    if (u) {
+      assert.ok(idle && dirGone && rootGone && state.userPlanned);
+      assert.equal(u[4], 'wtb-' + id);
+      assert.equal(u[3], gid);
+      if (uid) assert.equal(u[2], uid);
+      sudo('userdel', user);
+    }
+    assert.equal(account('passwd', user), null);
+  });
+  step('group', () => {
+    const pendingGroup = 'wtbg-' + id;
+    const temp = account('group', pendingGroup);
+    if (temp) {
+      assert.ok(state.groupPlanned && temp[2] === gid && temp[3] === '');
+      sudo('groupdel', pendingGroup);
+    }
+    const g = account('group', group);
+    if (g) {
+      assert.ok(userGone && idle && dirGone && rootGone);
+      assert.ok(state.groupRename);
+      assert.equal(g[2], gid);
+      assert.equal(g[3], '');
+      sudo('groupdel', group);
+    }
+    assert.equal(account('group', group), null);
+    assert.equal(account('group', pendingGroup), null);
+  });
+  step('web-ports', () =>
+    assert.equal(run('ss', '-Hltn', '( sport = :443 or sport = :8080 )'), ''),
+  );
+  step('journal-after', () => scan(state, 'after cleanup'));
+  if (errors.length) throw Error('Cleanup incomplete: ' + errors.join(', '));
+  assert.equal(loadState().id, id);
+  unlinkSync(marker());
+  absent(marker());
+  absent(tmp);
+  console.log(
+    'Verified service, processes, sockets, credential, users, directories, web ports and marker absent',
+  );
+}
+
+async function until(predicate, signal, ms = 12000) {
+  const end = performance.now() + ms;
+  do {
+    signal.throwIfAborted();
+    if (await predicate()) return;
+    await wait(100);
+  } while (performance.now() < end);
+  throw Error('Timed out');
+}
+export async function testService({
+  db,
+  sql,
+  appUrl,
+  id,
+  migrator,
+  seed,
+  bootstrap,
+  container,
+  docker,
+  signal,
+  secrets,
+}) {
+  guard();
+  assert.match(id, /^[a-f0-9]{20}$/);
+  assert.match(container, /^[a-f0-9]{64}$/);
+  assert.equal(docker(['port', container, '5432/tcp']), '127.0.0.1:5432');
+  assert.ok(/^postgresql:\/\/wtb_api:[a-f0-9]{64}@127\.0\.0\.1:5432\/want_to_buy$/.test(appUrl));
+  const root = rootOf(id),
+    home = root + '/tls/browser',
+    web = 'wtb-web-' + id;
+  const state = {
+    id,
+    run: env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT,
+    hashes: secrets.map(digest),
+    nodes: {},
+    entries: [
+      'tls',
+      'node',
+      'node_modules',
+      'dist',
+      'site',
+      'nginx',
+      'nginx.conf',
+      'database',
+      'invalid',
+      'bad',
+      'ci',
+      'package.json',
+      unit,
+    ],
+  };
+  let stage = 'setup';
+  absent(root);
+  function track(name) {
+    assert.ok(state.entries.includes(name));
+    const value = identity(join(root, name));
+    if (state.nodes[name]) assert.equal(state.nodes[name], value);
+    state.nodes[name] = value;
+    save(state);
+  }
+  function begin() {
+    save(state, true);
+    sudo('mkdir', '-m', '700', root);
+    const meta = lstatSync(root);
+    state.root = meta.ino;
+    state.dev = meta.dev;
+    save(state);
+    sudo('chown', String(process.getuid()), root);
+    state.runnerOwned = true;
+    save(state);
+  }
+  try {
+    // Interrupt setup before any fixed-name resource, then prove foreign inode refusal.
+    begin();
+    const probe = root + '/database';
+    writeFileSync(probe, 'fixture', { flag: 'wx', mode: 0o600 });
+    track('database');
+    renameSync(probe, root + '/invalid');
+    track('invalid');
+    writeFileSync(probe, 'foreign fixture', { flag: 'wx', mode: 0o600 });
+    const foreign = identity(probe);
+    assert.throws(cleanup, /^Error: Cleanup incomplete: private-tree entry, private-tree$/);
+    absent(root + '/invalid'); // the independently owned sibling was removed
+    assert.equal(identity(probe), foreign);
+    assert.equal(readFileSync(probe, 'utf8'), 'foreign fixture');
+    unlinkSync(probe); // only the sentinel created above
+    cleanup();
+    cleanup();
+    console.log('Interrupted setup, foreign inode protection and repeated cleanup OK');
+    state.nodes = {};
+    delete state.runnerOwned;
+    delete state.root;
+    delete state.dev;
+    begin();
+    const pendingGroup = 'wtbg-' + id;
+    assert.equal(account('group', pendingGroup), null);
+    state.gid = String(30000 + (parseInt(id.slice(0, 6), 16) % 29000));
+    assert.equal(account('group', state.gid), null);
+    state.groupPlanned = true;
+    save(state);
+    sudo('groupadd', '--gid', state.gid, pendingGroup);
+    assert.equal(account('group', pendingGroup)[2], state.gid);
+    state.groupRename = true;
+    save(state);
+    sudo('groupmod', '-n', group, pendingGroup);
+    assert.equal(account('group', group)[2], state.gid);
+    state.userPlanned = true;
+    save(state);
+    sudo(
+      'useradd',
+      '--system',
+      '--comment',
+      'wtb-' + id,
+      '--no-create-home',
+      '--gid',
+      group,
+      '--shell',
+      '/usr/sbin/nologin',
+      user,
+    );
+    state.uid = run('id', '-u', user);
+    save(state);
+    const staging = '/run/wtb-stage-' + id;
+    absent(staging);
+    absent(dir);
+    sudo('mkdir', '-m', '750', staging);
+    state.staging = identity(staging);
+    save(state);
+    sudo('chown', user + ':' + group, staging);
+    state.directory = stat(staging);
+    save(state);
+    sudo('mv', '-T', '--no-clobber', staging, dir);
+    assert.equal(stat(dir), state.directory);
+    absent(staging);
+    mkdirSync(root + '/tls', { mode: 0o700 });
+    track('tls');
+    const ca = certificates(root + '/tls', home);
+    chmodSync(root + '/tls', 0o711);
+    for (const [src, target] of [
+      ['../dist', 'site'],
+      ['dist', 'dist'],
+      ['node_modules', 'node_modules'],
+    ]) {
+      mkdirSync(root + '/' + target);
+      track(target);
+      cpSync(src, root + '/' + target, { recursive: true, verbatimSymlinks: true });
+    }
+    copyFileSync('package.json', root + '/package.json');
+    track('package.json');
+    copyFileSync(process.execPath, root + '/node');
+    track('node');
+    copyFileSync(join(env.RUNNER_TEMP, 'nginx-bin/usr/sbin/nginx'), root + '/nginx');
+    track('nginx');
+    for (const p of ['node', 'nginx']) chmodSync(root + '/' + p, 0o755);
+    writeFileSync(root + '/database', appUrl, { flag: 'wx', mode: 0o600 });
+    track('database');
+    writeFileSync(root + '/invalid', appUrl.replace('want_to_buy', 'wrong_target'), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    track('invalid');
+    mkdirSync(root + '/bad', { mode: 0o700 });
+    track('bad');
+    mkdirSync(root + '/bad/credentials');
+    state.bad = identity(root + '/bad/credentials');
+    save(state);
+    writeFileSync(root + '/bad/credentials/database', appUrl, { mode: 0o600 });
+    sudo(
+      'chown',
+      user + ':' + group,
+      root + '/bad/credentials',
+      root + '/bad/credentials/database',
+    );
+    sudo('chmod', '0500', root + '/bad/credentials');
+    chmodSync(root, 0o711);
+    const normal = readFileSync('ci/wtb-session.service.in', 'utf8')
+      .replaceAll('@@ROOT@@', root)
+      .replace('@@ID@@', id)
+      .replace('@@DOMAIN@@', 'wtb.test');
+    const negative = normal.replace('Restart=on-failure', 'Restart=no');
+    function configure(contents) {
+      if (state.unit) assert.equal(identity(root + '/' + unit), state.unit);
+      writeFileSync(root + '/' + unit, contents);
+      track(unit);
+      state.unit = state.nodes[unit];
+      save(state);
+      if (!lstatSync(link, { throwIfNoEntry: false })) sudo('ln', '-s', root + '/' + unit, link);
+      assert.equal(readlinkSync(link), root + '/' + unit);
+      if (state.link) assert.equal(identity(link), state.link);
+      state.link = identity(link);
+      save(state);
+      ctl('daemon-reload');
+      assert.equal(prop('Description'), 'WTB Session API ' + id);
+      if (prop('ActiveState') === 'failed') ctl('reset-failed', unit);
+    }
+    const noListener = () => assert.ok(!run('ss', '-Hxl').includes(socket));
+    function remember() {
+      state.socket = stat(socket);
+      save(state);
+    }
+    function removeOwned() {
+      noListener();
+      assert.equal(stat(dir), state.directory);
+      assert.equal(stat(socket), state.socket);
+      sudo('unlink', socket);
+      delete state.socket;
+      save(state);
+    }
+    async function failed(ms) {
+      await until(() => prop('ActiveState') === 'failed', signal, ms);
+      assert.equal(prop('Result'), 'exit-code');
+      assert.equal(prop('ExecMainStatus'), '1');
+      assert.equal(prop('MainPID'), '0');
+      noListener();
+      absent(credential);
+      scan(state, 'negative exit');
+      if (state.socket) assert.equal(stat(socket), state.socket);
+      else absent(socket);
+      console.log('Nonzero exit, no listener OK: ' + stage);
+    }
+    async function refuse(label, config = negative) {
+      stage = label;
+      configure(config);
+      ctl('start', unit);
+      await failed();
+    }
+    async function start(action = 'start') {
+      stage = 'healthy ' + action;
+      ctl(action, unit);
+      await until(() => {
+        assert.notEqual(prop('ActiveState'), 'failed');
+        return run('ss', '-Hxl').includes(socket);
+      }, signal);
+      remember();
+      assert.equal(await sudoHealth(), 200);
+      const pid = prop('MainPID');
+      assert.match(pid, /^[1-9]\d*$/);
+      assert.equal(sudo('readlink', '/proc/' + pid + '/exe'), root + '/node');
+      assert.equal(sudo('readlink', '/proc/' + pid + '/cwd'), root);
+      assert.ok(
+        sudo('cat', '/proc/' + pid + '/cmdline') === root + '/node\0' + root + '/dist/index.js\0',
+      );
+      assert.equal(
+        run('ps', '-p', pid, '-o', 'uid=,gid=').split(/\s+/).join(':'),
+        state.uid + ':' + state.gid,
+      );
+      assert.ok(!sudo('ss', '-Hltnp').includes('pid=' + pid + ','));
+      assert.equal(stat(dir), state.directory);
+      assert.equal(
+        sudo('stat', '-c', '%U:%G:%a', dir, socket),
+        'wtb-api:wtb-proxy:750\nwtb-api:wtb-proxy:660',
+      );
+      return pid;
+    }
+
+    function sudoHealth() {
+      return Number(
+        sudo(
+          '-u',
+          user,
+          '-g',
+          group,
+          'curl',
+          '-q',
+          '--noproxy',
+          '*',
+          '-sf',
+          '--max-time',
+          '4',
+          '--unix-socket',
+          socket,
+          '-H',
+          'Host: wtb.test',
+          '-H',
+          'X-Forwarded-For: 127.0.0.5',
+          '-H',
+          'X-Forwarded-Proto: https',
+          '-o',
+          '/dev/null',
+          '-w',
+          '%{http_code}',
+          'http://wtb.test/api/health',
+        ),
+      );
+    }
+    async function stopped() {
+      await until(() => prop('ActiveState') === 'inactive', signal);
+      assert.equal(prop('ExecMainStatus'), '0');
+      assert.equal(prop('Result'), 'success');
+      noListener();
+      absent(socket);
+      absent(credential);
+      delete state.socket;
+      save(state);
+    }
+    configure(normal);
+    const initial = await start();
+    // Inspect the actual service mount namespace without reading the payload.
+    const inside = (...args) => sudo('nsenter', '--target', initial, '--mount', '--', ...args);
+    for (const target of [credential, credential + '/database']) {
+      const acl = inside('getfacl', '-cpn', '--', target);
+      const perms = target === credential ? 'r-x' : 'r--';
+      const meta = inside('stat', '-c', '%u:%a', target);
+      if (meta.startsWith('0:')) {
+        assert.equal(meta, target === credential ? '0:550' : '0:440');
+        assert.equal(
+          acl,
+          [
+            'user::' + perms,
+            'user:' + state.uid + ':' + perms,
+            'group::---',
+            'mask::' + perms,
+            'other::---',
+          ].join('\n'),
+        );
+      } else {
+        assert.ok(
+          target === credential
+            ? [state.uid + ':500', state.uid + ':700'].includes(meta)
+            : meta === state.uid + ':400',
+        );
+        assert.equal(
+          acl,
+          'user::' + (meta.endsWith(':700') ? 'rwx' : perms) + '\ngroup::---\nother::---',
+        );
+      }
+      inside(
+        'setpriv',
+        '--reuid=nobody',
+        '--regid=nogroup',
+        '--clear-groups',
+        '/usr/bin/test',
+        '!',
+        '-r',
+        target,
+      );
+      console.log('LoadCredential metadata', meta, acl.replaceAll('\n', ' '));
+    }
+    sudo('-u', user, 'test', '!', '-r', root + '/bad/credentials/database');
+    sudo('-u', user, 'test', '!', '-r', root + '/database');
+    sudo('-u', user, 'test', '!', '-w', root);
+    for (const [key, value] of Object.entries({
+      User: user,
+      Group: group,
+      UMask: '0077',
+      RuntimeDirectoryMode: '0750',
+      Restart: 'on-failure',
+      TimeoutStopUSec: '30s',
+      NoNewPrivileges: 'yes',
+      ProtectSystem: 'strict',
+      StartLimitBurst: '3',
+    }))
+      assert.equal(prop(key), value, key);
+    sudo(
+      '-u',
+      'nobody',
+      '--',
+      '/usr/bin/python3',
+      '-c',
+      'import socket,errno,sys;sys.exit(socket.socket(socket.AF_UNIX).connect_ex(sys.argv[1])!=errno.EACCES)',
+      socket,
+    );
+    assert.notEqual(await start('restart'), initial);
+    ctl('stop', unit);
+    await stopped();
+    console.log('Real start, UID/GID, Unix-only 0660, nobody denied, restart and stop OK');
+    for (const setting of [
+      'WTB_AUTH_MODE=jwt',
+      'WTB_SESSION_ORIGIN=http://wtb.test',
+      'WTB_TRUSTED_PROXY=tcp',
+      'WTB_E2E=1',
+      'WTB_SESSION_HTTP=1',
+      'DATABASE_URL=synthetic',
+      'JWT_SECRET=synthetic',
+      'PORT=3001',
+      'PRISMA_CLIENT_ENGINE_TYPE=binary',
+    ]) {
+      await refuse(
+        setting.split('=')[0],
+        negative.replace('[Install]', 'Environment=' + setting + '\n[Install]'),
+      );
+    }
+    const manual = negative.replace(
+      'RuntimeDirectory=wtb-session',
+      'Environment=RUNTIME_DIRECTORY=' + dir,
+    );
+    await refuse('root', manual.replace('User=wtb-api', 'User=root'));
+    await refuse('missing credential', negative.replace(/^LoadCredential=.*$/m, ''));
+    await refuse('wrong database', negative.replace('/database\n', '/invalid\n'));
+    const injected = negative.replace(
+      /^LoadCredential=.*$/m,
+      'Environment=CREDENTIALS_DIRECTORY=/run/credentials/' +
+        unit +
+        '\nTemporaryFileSystem=/run/credentials:mode=0755\nBindReadOnlyPaths=' +
+        root +
+        '/bad/credentials:/run/credentials/' +
+        unit,
+    );
+    await refuse('writable credential', injected);
+    const file = root + '/bad/credentials/database';
+    sudo('chown', 'root:root', file);
+    sudo('chmod', '0400', file);
+    const baseAcl = 'u:' + state.uid + ':r--,g::---,o::---,m::r--';
+    const applyAcl = (spec) => {
+      sudo('setfacl', '-b', file);
+      sudo('setfacl', '-n', '-m', spec, file);
+      sudo('-u', 'nobody', 'test', '!', '-r', file);
+    };
+    applyAcl(baseAcl);
+    configure(injected);
+    await start();
+    ctl('stop', unit);
+    await stopped();
+    for (const [label, spec] of [
+      ['extra named UID', baseAcl + ',u:nobody:---'],
+      ['extra named group', baseAcl + ',g:nogroup:---'],
+      ['excessive mask', baseAcl.replace('m::r--', 'm::rw-')],
+    ]) {
+      applyAcl(spec);
+      const acl = sudo('getfacl', '-cpn', '--', file);
+      assert.ok(acl.includes('user:' + state.uid + ':r--'));
+      assert.ok(
+        acl.includes(
+          label === 'extra named UID'
+            ? 'user:' + run('id', '-u', 'nobody') + ':---'
+            : label === 'extra named group'
+              ? 'group:' + account('group', 'nogroup')[2] + ':---'
+              : 'mask::rw-',
+        ),
+      );
+      await refuse(label, injected);
+    }
+    state.ownerTest = true;
+    save(state);
+    sudo('chown', 'root', dir);
+    try {
+      await refuse('wrong runtime owner', manual);
+    } finally {
+      sudo('chown', user, dir);
+      state.ownerTest = false;
+      save(state);
+    }
+    for (const args of [['touch'], ['ln', '-s', 'missing']]) {
+      absent(socket);
+      sudo('-u', user, ...args, socket);
+      remember();
+      await refuse('occupied path ' + args[0]);
+      removeOwned();
+    }
+    const other = 'wtb_clean_' + id;
+    sql('ALTER DATABASE want_to_buy ALLOW_CONNECTIONS false', other);
+    try {
+      await refuse('database unavailable');
+    } finally {
+      sql('ALTER DATABASE want_to_buy ALLOW_CONNECTIONS true', other);
+    }
+    for (const [label, bad, restore] of [
+      [
+        'Session missing',
+        'ALTER TABLE "Session" RENAME TO hidden_session',
+        'ALTER TABLE hidden_session RENAME TO "Session"',
+      ],
+      [
+        'extra privilege',
+        'GRANT DELETE ON "Session" TO wtb_api',
+        'REVOKE DELETE ON "Session" FROM wtb_api',
+      ],
+      [
+        'missing privilege',
+        'REVOKE UPDATE(role) ON "User" FROM wtb_api',
+        'GRANT UPDATE(role) ON "User" TO wtb_api',
+      ],
+      ['membership', 'GRANT ' + seed + ' TO wtb_api', 'REVOKE ' + seed + ' FROM wtb_api'],
+      [
+        'object owner',
+        'ALTER TABLE "Session" OWNER TO ' + seed,
+        'ALTER TABLE "Session" OWNER TO ' + migrator,
+      ],
+      ...[
+        '"User" DISABLE TRIGGER revoke_sessions_on_role_change',
+        '"Session" DISABLE TRIGGER prevent_session_revocation_change',
+      ].map((t) => [t, 'ALTER TABLE ' + t, 'ALTER TABLE ' + t.replace('DISABLE', 'ENABLE')]),
+    ]) {
+      sql(bad);
+      try {
+        await refuse(label);
+      } finally {
+        sql(restore);
+      }
+    }
+    async function withLock(relation, exercise) {
+      // An independent connection holds the lock. The sleep is only a safety lease.
+      docker([
+        'exec',
+        '-d',
+        container,
+        'psql',
+        '-X',
+        '-U',
+        bootstrap,
+        '-d',
+        'want_to_buy',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-c',
+        'BEGIN; LOCK TABLE ' +
+          relation +
+          ' IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(90); ROLLBACK;',
+      ]);
+      let blocker;
+      await until(() => {
+        blocker = sql(
+          "SELECT pid FROM pg_stat_activity WHERE usename='" +
+            bootstrap +
+            "' AND wait_event='PgSleep' AND query LIKE 'BEGIN; LOCK TABLE %'",
+        );
+        return /^[1-9]\d*$/.test(blocker);
+      }, signal);
+      let released = false;
+      function release() {
+        if (!released) {
+          assert.equal(sql('SELECT pg_terminate_backend(' + blocker + ',3000)'), 't');
+          released = true;
+        }
+      }
+      const blocked = () =>
+        until(
+          () =>
+            sql(
+              "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='wtb_api' AND " +
+                blocker +
+                '=ANY(pg_blocking_pids(pid)))',
+            ) === 't',
+          signal,
+        );
+      try {
+        await exercise(blocked, release);
+      } finally {
+        release();
+      }
+    }
+    stage = 'blocked preflight';
+    configure(negative);
+    await withLock('pg_catalog.pg_shdepend', async (blocked) => {
+      const begin = performance.now();
+      ctl('start', unit);
+      await blocked();
+      noListener();
+      await failed(47000);
+      const ms = Math.round(performance.now() - begin);
+      console.log('Blocked preflight to actual exit (ms)', ms);
+      assert.ok(ms >= 39000 && ms < 48000);
+    });
+    configure(normal);
+    const pid = await start();
+    sudo('kill', '-INT', pid);
+    await stopped();
+    console.log('Recovery and SIGINT OK');
+    configure(negative);
+    await start();
+    stage = 'nginx';
+    writeFileSync(
+      root + '/nginx.conf',
+      readFileSync('ci/nginx.conf.template', 'utf8')
+        .replaceAll('@@ROOT@@/leaf.', root + '/tls/leaf.')
+        .replaceAll('@@ROOT@@', root)
+        .replaceAll('@@SOCKET@@', socket)
+        .replaceAll('127.0.0.1:8443', '127.0.0.1:443')
+        .replaceAll(':8443', ''),
+    );
+    const cmd = root + '/nginx -p /run/' + web + '/ -c ' + root + '/nginx.conf -e stderr';
+    track('nginx.conf');
+    state.web = true;
+    save(state);
+    service(
+      web,
+      'www-data',
+      ['-p', 'SupplementaryGroups=wtb-proxy', '-p', 'AmbientCapabilities=CAP_NET_BIND_SERVICE'],
+      '/bin/sh',
+      '-ec',
+      'cd /run/' + web + '; ' + cmd + ' -t; touch ready; exec ' + cmd,
+    );
+    await until(() => {
+      try {
+        sudo('test', '-f', '/run/' + web + '/ready');
+        return true;
+      } catch {
+        return false;
+      }
+    }, signal);
+    stage = 'HTTPS proxy';
+    await (
+      await import('./https-proxy.mjs')
+    ).proxyTests(ca, (token) => {
+      assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+      state.hashes.push(digest(token));
+      secrets.push(token);
+      save(state);
+    });
+    stage = 'Chromium H01-H10';
+    await (await import('./https-browser.mjs')).browserTests(db, home, signal);
+    for (const forced of [false, true]) {
+      if (forced) await start();
+      stage = forced ? 'forced shutdown' : 'graceful shutdown';
+      await withLock('public."Ad"', async (blocked, release) => {
+        const pending = new Promise((resolve) => {
+          const req = request(
+            {
+              hostname: '127.0.0.1',
+              servername: 'wtb.test',
+              headers: { Host: 'wtb.test' },
+              ca,
+              path: '/api/ads',
+              agent: false,
+              signal: AbortSignal.timeout(40000),
+            },
+            (res) => {
+              res.on('end', () => resolve(res.statusCode));
+              res.resume();
+            },
+          );
+          req.on('error', () => resolve(0));
+          req.end();
+        });
+        await blocked();
+        const begin = performance.now();
+        ctl('--no-block', 'stop', unit);
+        await until(() => !run('ss', '-Hxl').includes(socket), signal);
+        await blocked();
+        delete state.socket;
+        save(state);
+        if (!forced) release();
+        assert.equal(await pending, forced ? 502 : 200);
+        if (forced) await failed(30000);
+        else await stopped();
+        const ms = Math.round(performance.now() - begin);
+        console.log(stage + ' real SIGTERM to exit (ms)', ms);
+        assert.ok(forced ? ms >= 19000 && ms < 30000 : ms < 20000);
+      });
+    }
+    configure(normal);
+    const victim = await start();
+    ctl('reset-failed', unit);
+    stage = 'crash and restart limit';
+    sudo('kill', '-KILL', victim);
+    await until(
+      () => prop('ActiveState') === 'failed' && prop('Result') === 'start-limit-hit',
+      signal,
+      32000,
+    );
+    assert.ok(Number(prop('NRestarts')) >= 2);
+    scan(state, 'crash and restart limit');
+    removeOwned();
+    ctl('reset-failed', unit);
+    await start();
+    ctl('stop', unit);
+    await stopped();
+    stage = 'journal';
+    const journal = scan(state, 'successful exercise');
+    for (const msg of ['startup timeout', 'drain', 'deadline', 'preflight'])
+      assert.ok(journal.includes('Session service failure: ' + msg));
+    assert.ok(
+      !secrets.some((s) => journal.includes(s)) &&
+        !/postgresql:|__Host-wtb_session=|Bearer\s|BEGIN .*PRIVATE KEY/i.test(journal),
+    );
+    console.log('Stale socket, restart limit, owned recovery and journal checks OK');
+  } catch (e) {
+    if (entry(marker())) scan(state, 'interrupted or failed');
+    const at = String(e.stack).match(/(?:systemd|https-[a-z]+)\.mjs:\d+:\d+/)?.[0] ?? 'harness';
+    throw new Error('Systemd integration failed at ' + stage + ' ' + at);
+  } finally {
+    cleanup();
+    cleanup();
+  }
+}
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
+  try {
+    cleanup();
+    cleanup();
+    verifyHost();
+  } catch {
+    console.error('Cleanup or postcondition failed');
+    process.exitCode = 1;
+  }
+}

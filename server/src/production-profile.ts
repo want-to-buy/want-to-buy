@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -67,6 +68,32 @@ export function checkIdentity(platform: string, uid: number, gid: number) {
   );
 }
 
+// systemd may grant a named UID access instead of changing ownership.
+// The group bits of stat then represent the ACL mask, not the owning group.
+function privateMode(path: string, meta: Stats, uid: number, directory: boolean) {
+  const mode = meta.mode & 0o7777;
+  if (meta.uid === uid) return directory ? mode === 0o500 || mode === 0o700 : mode === 0o400;
+  if (meta.uid !== 0 || mode !== (directory ? 0o550 : 0o440)) return false;
+  const access = directory ? 'r-x' : 'r--';
+  const acl = execFileSync('/usr/bin/getfacl', ['-cpn', '--', path], {
+    encoding: 'utf8',
+    timeout: 1500,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { LC_ALL: 'C' },
+  })
+    .trim()
+    .split('\n');
+  return (
+    acl.join('|') ===
+    [
+      'user::' + access,
+      'user:' + uid + ':' + access,
+      'group::---',
+      'mask::' + access,
+      'other::---',
+    ].join('|')
+  );
+}
 export function checkNode(path: string, canonical: string, meta: Stats, uid: number, gid: number) {
   requireSafe(path === canonical && !meta.isSymbolicLink());
   const mode = meta.mode & 0o7777;
@@ -75,14 +102,13 @@ export function checkNode(path: string, canonical: string, meta: Stats, uid: num
   } else if (path === directory) {
     requireSafe(meta.isDirectory() && meta.uid === uid && meta.gid === gid && mode === 0o750);
   } else if (path === credentials) {
-    requireSafe(meta.isDirectory() && meta.uid === uid && (mode === 0o500 || mode === 0o700));
+    requireSafe(meta.isDirectory() && privateMode(path, meta, uid, true));
   } else {
     requireSafe(
       path === credentials + '/database' &&
         meta.isFile() &&
-        meta.uid === uid &&
+        privateMode(path, meta, uid, false) &&
         meta.nlink === 1 &&
-        mode === 0o400 &&
         meta.size > 0 &&
         meta.size <= 2048,
     );
@@ -134,6 +160,8 @@ export function loadCredential() {
   try {
     const stat = fstatSync(fd);
     checkNode(path, realpathSync(path), stat, uid, gid);
+    const named = lstatSync(path);
+    requireSafe(stat.dev === named.dev && stat.ino === named.ino);
     requireSafe(readSync(fd, bytes, 0, bytes.length, 0) === stat.size);
     return parseCredential(bytes.toString('utf8', 0, stat.size));
   } finally {

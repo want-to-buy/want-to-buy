@@ -37,10 +37,19 @@ assert.ok(!env.DOCKER_HOST && !env.DOCKER_CONTEXT, 'External Docker configuratio
 const run = env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT;
 assert.match(run, /^\d+-\d+$/);
 const httpsJob = env.GITHUB_JOB === 'https';
-assert.ok(httpsJob || env.GITHUB_JOB === 'postgres');
+const systemdJob = env.GITHUB_JOB === 'systemd';
+assert.ok(systemdJob || httpsJob || env.GITHUB_JOB === 'postgres');
+if (systemdJob) {
+  const { verifyHost } = await import('./systemd.mjs');
+  verifyHost();
+}
 assert.ok(
   process.argv[2] === '--preflight' ||
-    (httpsJob ? process.argv[2] === '--https' : process.argv.length === 2),
+    (systemdJob
+      ? process.argv[2] === '--systemd'
+      : httpsJob
+        ? process.argv[2] === '--https'
+        : process.argv.length === 2),
 );
 if (process.argv[2] === '--preflight') process.exit(0);
 
@@ -70,11 +79,11 @@ function mask(value) {
 }
 const secret = () => mask(randomBytes(32).toString('hex'));
 const id = randomBytes(10).toString('hex');
-const database = 'wtb_test_' + id,
+const database = systemdJob ? 'want_to_buy' : 'wtb_test_' + id,
   bootstrap = 'init_' + id,
   migrator = 'ddl_' + id,
   seed = 'fixture_' + id,
-  app = 'api_' + id;
+  app = systemdJob ? 'wtb_api' : 'api_' + id;
 const bootstrapPassword = secret(),
   ddlPassword = secret(),
   seedPassword = secret(),
@@ -115,7 +124,7 @@ async function stopApi() {
     clearTimeout(timer);
   }
 }
-try {
+async function integration() {
   const cid = docker(
     [
       'run',
@@ -125,7 +134,7 @@ try {
       '--label',
       'wtb.ci=' + run,
       '-p',
-      '127.0.0.1::5432',
+      systemdJob ? '127.0.0.1:5432:5432' : '127.0.0.1::5432',
       '-e',
       'POSTGRES_PASSWORD',
       '-e',
@@ -140,6 +149,7 @@ try {
   container = cid;
   const address = docker(['port', container, '5432/tcp']);
   assert.match(address, /^127\.0\.0\.1:\d+$/);
+  if (systemdJob) assert.equal(address, '127.0.0.1:5432');
   const clean = 'wtb_clean_' + id;
   function connection(role, password, target = database) {
     assert.ok(target === database || target === clean);
@@ -373,6 +383,23 @@ try {
     WHERE t.tgrelid='public."User"'::regclass AND t.tgname='revoke_sessions_on_role_change'`),
     't',
   );
+  if (systemdJob) {
+    const { testService } = await import('./systemd.mjs');
+    await testService({
+      db,
+      sql,
+      appUrl,
+      id,
+      migrator,
+      seed,
+      bootstrap,
+      container,
+      docker,
+      signal: interrupted.signal,
+      secrets: [appPassword, bootstrapPassword, ddlPassword, seedPassword],
+    });
+    return;
+  }
   const fixture = { id: 'fixture' };
   const sessionData = (userId) => ({
     userId,
@@ -674,6 +701,9 @@ try {
     const { httpsSuite } = await import('./https.mjs');
     await httpsSuite(db, appUrl, id, interrupted.signal);
   }
+}
+try {
+  await integration();
 } finally {
   try {
     await stopApi();
@@ -682,7 +712,26 @@ try {
       await Promise.all([db?.$disconnect(), fixtures?.$disconnect()]);
     } finally {
       if (container) {
+        if (systemdJob) {
+          assert.equal(
+            docker([
+              'ps',
+              '-aq',
+              '--no-trunc',
+              '--filter',
+              'id=' + container,
+              '--filter',
+              'label=wtb.ci=' + run,
+            ]),
+            container,
+          );
+        }
         docker(['rm', '-fv', container]);
+        if (systemdJob) {
+          assert.equal(docker(['ps', '-aq', '--no-trunc', '--filter', 'id=' + container]), '');
+          (await import('./systemd.mjs')).verifyHost();
+          console.log('Verified disposable container absent, all ports released and host clean');
+        }
         console.log('Test container removed');
       }
     }

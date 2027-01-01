@@ -58,7 +58,7 @@ export async function checkProxy(test) {
     timeout: 8000,
   });
   assert.equal(blocked.status, 1);
-  assert.ok(blocked.stderr.includes('pending HTTPS acceptance'));
+  assert.ok(blocked.stderr.includes('Production startup refused'));
   assert.equal(clientKey({ socket: { remoteAddress: '127.0.0.2' } }, profile), null);
   assert.equal(addressKey('192.0.2.5'), addressKey('::ffff:c000:205'));
   assert.equal(addressKey('2001:db8::1'), addressKey('2001:0db8:0:0::abcd'));

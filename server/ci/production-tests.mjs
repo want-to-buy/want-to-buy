@@ -234,18 +234,29 @@ for (const stage of ['prepare', 'bind']) {
   assert.ok(s.trace.includes('failed deadline') && s.trace.includes('exit'));
 }
 console.log('Simulated startup, shutdown and deadlines OK');
-for (const [code, status] of [
-  ["import './dist/production.js'", 0],
-  ["import {startProduction} from './dist/production.js';await startProduction().catch(()=>{})", 1],
-]) {
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+const child = (args, patch = {}) =>
+  spawnSync(process.execPath, args, {
     cwd: new URL('../', import.meta.url),
-    env: { PATH: process.env.PATH, ...env },
+    env: { PATH: process.env.PATH, ...env, ...patch },
     encoding: 'utf8',
     timeout: 5000,
   });
-  assert.equal(child.status, status);
-  assert.equal(child.stdout, '');
-  assert.equal(child.stderr.trim(), status ? 'Session service failure: preflight' : '');
+const passive = child(['--input-type=module', '-e', "import './dist/production.js'"]);
+assert.equal(passive.status, 0);
+assert.equal(passive.stdout + passive.stderr, '');
+for (const invalid of [
+  { JWT_SECRET: 'synthetic' },
+  { DATABASE_URL: url },
+  { WTB_E2E: '1' },
+  { WTB_TRUSTED_PROXY: '127.0.0.1' },
+  { WTB_SESSION_ORIGIN: 'http://board.invalid' },
+]) {
+  const denied = child(['dist/index.js'], invalid);
+  assert.equal(denied.status, 1);
+  assert.equal(denied.stdout, '');
+  assert.equal(
+    denied.stderr.trim().replaceAll('\r', ''),
+    'Session service failure: preflight\nProduction startup refused',
+  );
 }
-console.log('No startup on import and closed release gate OK');
+console.log('Passive import and real entrypoint configuration refusals OK');

@@ -5,11 +5,12 @@ import https from 'node:https';
 import http from 'node:http';
 
 const domain = 'wtb.test',
-  host = domain + ':8443',
+  suffix = process.env.GITHUB_JOB === 'systemd' ? '' : ':8443',
+  host = domain + suffix,
   origin = 'https://' + host;
 const first = '127.0.0.3',
   second = '127.0.0.4';
-export async function proxyTests(ca) {
+export async function proxyTests(ca, observeToken) {
   // Bind the real client socket, never derive the expected address from XFF.
   function send(path, options = {}) {
     const {
@@ -24,7 +25,7 @@ export async function proxyTests(ca) {
       const r = (plain ? http : https).request(
         {
           host: '127.0.0.1',
-          port: plain ? 8080 : 8443,
+          port: plain ? 8080 : suffix ? 8443 : 443,
           path,
           method,
           ca,
@@ -67,12 +68,12 @@ export async function proxyTests(ca) {
   await assert.rejects(send('/', { servername: 'unknown.wtb.test' }), (e) =>
     /unrecognized name|alert number 112/i.test(e.message),
   );
-  await expect('/api/health', 421, { headers: { Host: 'unknown.wtb.test:8443' } });
-  await expect('/api/health', 421, { headers: { Host: 'other.wtb.test:8443' } });
+  await expect('/api/health', 421, { headers: { Host: 'unknown.wtb.test' + suffix } });
+  await expect('/api/health', 421, { headers: { Host: 'other.wtb.test' + suffix } });
   await expect('/api/health', 403, { headers: { 'X-Forwarded-Unknown': 'x' } });
   await expect('/api/auth/logout', 403, {
     method: 'POST',
-    headers: { Origin: 'https://other.wtb.test:8443' },
+    headers: { Origin: 'https://other.wtb.test' + suffix },
   });
   await expect('/api/auth/login', 403, { method: 'POST', plain: true, data: {} });
   await expect('/api/auth/me', 403, { plain: true });
@@ -95,7 +96,9 @@ export async function proxyTests(ca) {
       },
     });
     assert.ok(h['set-cookie']?.length === 1 && h['cache-control'] === 'no-store');
-    return h['set-cookie'][0].split(';')[0];
+    const pair = h['set-cookie'][0].split(';')[0];
+    observeToken?.(pair.slice(pair.indexOf('=') + 1));
+    return pair;
   };
   const one = await register(),
     all = await register();

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from '@playwright/test';
 
-const origin = 'https://wtb.test:8443',
+const suffix = process.env.GITHUB_JOB === 'systemd' ? '' : ':8443';
+const origin = 'https://wtb.test' + suffix,
   cookie = '__Host-wtb_session';
 const account = () => ({
   name: 'Buyer ' + randomUUID().slice(0, 8),
@@ -106,7 +107,7 @@ export async function browserTests(db, home, signal) {
     };
     const page = await fresh(),
       bad = await page.context().newPage();
-    await assert.rejects(bad.goto('https://mismatch.wtb.test:8443'), (e) =>
+    await assert.rejects(bad.goto('https://mismatch.wtb.test' + suffix), (e) =>
       e.message.includes('ERR_CERT_COMMON_NAME_INVALID'),
     );
     await bad.close();
@@ -148,7 +149,7 @@ export async function browserTests(db, home, signal) {
 
     await api(page, 'auth/logout', 'POST', 403, undefined, false);
     const other = await page.context().newPage();
-    await other.goto('https://other.wtb.test:8443/');
+    await other.goto('https://other.wtb.test' + suffix + '/');
     const [denied] = await Promise.all([
       other.waitForResponse(origin + '/api/auth/logout'),
       other.evaluate((url) => {
@@ -160,7 +161,7 @@ export async function browserTests(db, home, signal) {
       }, origin + '/api/auth/logout'),
     ]);
     assert.equal(denied.status(), 403);
-    assert.equal(await denied.request().headerValue('origin'), 'https://other.wtb.test:8443');
+    assert.equal(await denied.request().headerValue('origin'), 'https://other.wtb.test' + suffix);
     assert.ok((await denied.request().headerValue('cookie'))?.includes(cookie + '='));
     await other.close();
     assert.equal((await api(page, 'auth/me', 'GET', 200)).user.id, id);

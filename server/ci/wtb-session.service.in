@@ -1,0 +1,43 @@
+[Unit]
+Description=WTB Session API @@ID@@
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=wtb-api
+Group=wtb-proxy
+WorkingDirectory=@@ROOT@@
+ExecStart=@@ROOT@@/node @@ROOT@@/dist/index.js
+Environment=NODE_ENV=production
+Environment=WTB_AUTH_MODE=session
+Environment=WTB_TRUSTED_PROXY=unix
+Environment=WTB_SESSION_ORIGIN=https://@@DOMAIN@@
+LoadCredential=database:@@ROOT@@/database
+RuntimeDirectory=wtb-session
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
