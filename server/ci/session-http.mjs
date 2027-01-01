@@ -100,9 +100,12 @@ export async function runSessionHttp(db, url, signal) {
     WTB_AUTH_MODE: 'session',
     WTB_SESSION_HTTP: 'loopback',
     WTB_SESSION_ORIGIN: origin,
-    JWT_SECRET: secret,
+
     DATABASE_URL: url,
   };
+  assert.ok(!('JWT_SECRET' in env));
+  const { checkProxy } = await import('./session-proxy.mjs');
+  await checkProxy(env);
   await checkPolicies(env);
   signal?.throwIfAborted();
   const child = fork(launcher, [], { env, silent: true, signal });
@@ -197,12 +200,22 @@ export async function runSessionHttp(db, url, signal) {
     await call('POST', register, 409, null, a);
     await call('POST', register, 400, null, { ...account(), role: 'ADMIN' });
     await call('POST', login, 401, null, { ...a, password: 'wrong' });
-    const bearer = {
-      Authorization:
-        'Bearer ' + jwt.sign({ userId: id, role: 'CUSTOMER' }, secret, { expiresIn: '7d' }),
-    };
-    for (const cookie of [null, cookieName + '=bad', A.cookie])
-      await call('GET', me, 401, cookie, undefined, bearer);
+    const claims = { userId: id, role: 'CUSTOMER' };
+    const signed = jwt.sign(claims, secret, { expiresIn: '7d' });
+    for (const value of [
+      signed,
+      jwt.sign(claims, secret, { expiresIn: -60 }),
+      jwt.sign(claims, randomBytes(32)),
+      jwt.sign({ ...claims, role: 'ADMIN' }, secret, { expiresIn: '7d' }),
+      randomUUID(),
+    ]) {
+      tokens.push(value);
+      for (const cookie of [null, cookieName + '=bad', A.cookie])
+        await call('GET', me, 401, cookie, undefined, { Authorization: 'Bearer ' + value });
+    }
+    await call('GET', me, 401, A.cookie, undefined, { Authorization: 'Basic invalid' });
+    await call('GET', me, 200, A.cookie);
+    console.log('Signed, expired, forged, ADMIN and mixed legacy credentials rejected OK');
     for (const cookie of [
       null,
       cookieName + '=bad',

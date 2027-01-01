@@ -1,3 +1,4 @@
+import { clientKey } from '../proxy.js';
 import { Prisma } from '@prisma/client';
 import { Router, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
 import type { PrismaClient } from '@prisma/client';
@@ -28,12 +29,11 @@ export function sessionCookie(
 export function createSessionHttp(db: PrismaClient, profile: SessionProfile) {
   const sessions = createSessionService(db, profile.sqlite ? 'sqlite-test' : 'postgresql');
   const tokens = new WeakMap<object, string>();
+  const keys = new WeakMap<object, string>();
   const guard: RequestHandler = (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (
-      (profile.secure && !req.secure) ||
-      (req.headers.origin !== undefined && req.headers.origin !== profile.origin)
-    ) {
+    const key = clientKey(req, profile);
+    if (!key || (req.headers.origin !== undefined && req.headers.origin !== profile.origin)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
     }
@@ -53,17 +53,16 @@ export function createSessionHttp(db: PrismaClient, profile: SessionProfile) {
     if (cookies.length > 1) return deny(res);
     const part = cookies[0];
     if (part?.startsWith(profile.name + '=')) tokens.set(req, part.slice(profile.name.length + 1));
+    keys.set(req, key);
     next();
   };
-  // Session mode currently accepts only isolated loopback clients. Never
-  // derive a bucket from forwarded headers, cookies, or caller-provided IDs.
   const bucket = (limit: number) =>
     rateLimit({
       windowMs: 15 * 60 * 1000,
       limit,
       standardHeaders: true,
       legacyHeaders: false,
-      keyGenerator: (req) => req.socket.remoteAddress ?? 'loopback',
+      keyGenerator: (req) => keys.get(req)!,
       message: { error: 'Слишком много попыток. Попробуйте позже.' },
     });
   const limiter = bucket(20);

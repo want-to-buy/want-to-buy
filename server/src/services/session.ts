@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
-import { updateRoleSchema, type AuthPayload } from '../validation.js';
+import { updateRoleSchema, type Principal } from '../validation.js';
 
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 type Snapshot = { verifiedAt: number; id: string; role: string; passwordHash: string };
-type Identity = AuthPayload & { sessionId: string };
+type Identity = Principal & { sessionId: string };
 declare const verified: unique symbol;
 type Proof = { readonly [verified]: true };
 
@@ -132,7 +132,7 @@ export function createSessionService(
     });
   }
 
-  async function setRole(tx: Prisma.TransactionClient, id: string, role: AuthPayload['role']) {
+  async function setRole(tx: Prisma.TransactionClient, id: string, role: Principal['role']) {
     const previous = await tx.user.findUnique({ where: { id }, select: { role: true } });
     if (!previous) return null;
     const user = await tx.user.update({ where: { id }, data: { role }, select: safeUser });
@@ -144,7 +144,7 @@ export function createSessionService(
       });
     return user;
   }
-  async function changeRole(id: string, role: AuthPayload['role']) {
+  async function changeRole(id: string, role: Principal['role']) {
     return db.$transaction(async (tx) => {
       await lockUser(tx, id);
       return setRole(tx, id, role);

@@ -450,7 +450,9 @@ try {
     PATH: env.PATH,
     PORT: '31917',
     NODE_ENV: 'test',
-    JWT_SECRET: secret(),
+    WTB_AUTH_MODE: 'session',
+    WTB_SESSION_HTTP: 'loopback',
+    WTB_SESSION_ORIGIN: 'http://127.0.0.1:31917',
     DATABASE_URL: appUrl,
   };
   assert.ok(
@@ -482,21 +484,31 @@ try {
     'API',
     30000,
   );
-  async function call(method, path, status, token, data) {
+  async function call(method, path, status, cookie, data, legacy) {
     const r = await fetch(base + path, {
       method,
       signal: AbortSignal.any([interrupted.signal, AbortSignal.timeout(10000)]),
       redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        Origin: apiEnv.WTB_SESSION_ORIGIN,
+        'X-WTB-CSRF': '1',
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(legacy ? { Authorization: 'Bearer ' + legacy } : {}),
       },
       body: JSON.stringify(data),
     });
     assert.equal(r.status, status, method + ' ' + path + ' returned ' + r.status);
     if (status !== 204) {
       const result = await r.json();
-      if (result.token) mask(result.token);
+      assert.ok(!/token|passwordHash/i.test(JSON.stringify(result)));
+      if (path === '/auth/login' && status === 200) {
+        const headers = r.headers.getSetCookie();
+        assert.equal(headers.length, 1);
+        const pair = headers[0].split(';')[0];
+        assert.ok(/^wtb_test_session=[\w-]{43}$/.test(pair));
+        result.cookie = pair;
+      }
       return result;
     }
   }
@@ -507,22 +519,26 @@ try {
     const login = () => call('POST', '/auth/login', 200, null, credentials);
     const session = await login();
     assert.equal(session.user.id, user.id);
-    return { id: user.id, token: session.token, login };
+    assert.equal(session.user.role, 'CUSTOMER');
+    return { id: user.id, cookie: session.cookie, login };
   }
   const a = await account('Alice'),
     b = await account('Bob');
   const { default: jwt } = await import('jsonwebtoken');
   const now = Math.floor(Date.now() / 1000);
   const claims = { userId: a.id, role: 'CUSTOMER', iat: now, exp: now + 300 };
+  const oldSecret = secret();
   const sign = (payload, options = {}) =>
-    mask(jwt.sign(payload, apiEnv.JWT_SECRET, { algorithm: 'HS256', ...options }));
+    mask(jwt.sign(payload, oldSecret, { algorithm: 'HS256', ...options }));
   const inbox = '/notifications/' + a.id;
-  await call('GET', inbox, 200, a.token);
-  await call('GET', inbox, 200, sign(claims));
-  await call('GET', inbox, 401, mask(jwt.sign(claims, secret(), { algorithm: 'HS256' })));
-  await call('GET', inbox, 401, sign(claims, { algorithm: 'HS384' }));
-  await call('GET', inbox, 401, sign(claims, { noTimestamp: true }));
-  await call('GET', inbox, 401, sign({ userId: a.id, role: claims.role }));
+  await call('GET', inbox, 200, a.cookie);
+  const rejectLegacy = (legacy) => call('GET', inbox, 401, null, undefined, legacy);
+  await rejectLegacy(sign(claims));
+  await call('GET', inbox, 401, a.cookie, undefined, sign(claims));
+  await rejectLegacy(mask(jwt.sign(claims, secret(), { algorithm: 'HS256' })));
+  await rejectLegacy(sign(claims, { algorithm: 'HS384' }));
+  await rejectLegacy(sign(claims, { noTimestamp: true }));
+  await rejectLegacy(sign({ userId: a.id, role: claims.role }));
   for (const invalid of [
     { iat: now - 120, exp: now - 60 },
     { iat: now + 120 },
@@ -534,11 +550,11 @@ try {
     { role: 'UNKNOWN' },
     { role: 'ADMIN' },
   ]) {
-    await call('GET', inbox, 401, sign({ ...claims, ...invalid }));
+    await rejectLegacy(sign({ ...claims, ...invalid }));
   }
-  await call('GET', '/users', 403, a.token);
-  await call('PATCH', '/users/' + a.id + '/role', 403, a.token, { role: 'ADMIN' });
-  console.log('JWT signature, required claims, expiration and admin restrictions OK');
+  await call('GET', '/users', 403, a.cookie);
+  await call('PATCH', '/users/' + a.id + '/role', 403, a.cookie, { role: 'ADMIN' });
+  console.log('Session access, rejection of legacy JWTs and admin restrictions OK');
   const data = {
     title: 'Synthetic',
     description: 'Test',
@@ -549,24 +565,24 @@ try {
     urgency: 'low',
   };
   await call('POST', '/ads', 401, null, data);
-  await call('POST', '/ads', 401, 'invalid', data);
-  const ad = await call('POST', '/ads', 201, a.token, { ...data, authorId: b.id });
+  await call('POST', '/ads', 401, 'wtb_test_session=invalid', data);
+  const ad = await call('POST', '/ads', 201, a.cookie, { ...data, authorId: b.id });
   assert.equal(ad.authorId, a.id);
   const path = '/ads/' + ad.id;
-  await call('PATCH', path + '/toggle', 403, b.token);
-  await call('DELETE', path, 403, b.token);
+  await call('PATCH', path + '/toggle', 403, b.cookie);
+  await call('DELETE', path, 403, b.cookie);
   const [saved] = await call('GET', '/users/' + a.id + '/ads', 200);
   assert.equal(saved.id, ad.id);
   assert.equal(saved.isFulfilled, false);
-  assert.equal((await call('PATCH', path + '/toggle', 200, a.token)).isFulfilled, true);
+  assert.equal((await call('PATCH', path + '/toggle', 200, a.cookie)).isFulfilled, true);
   console.log('Auth, ownership, cross-user PATCH/DELETE denied, CRUD OK');
   const review = { targetId: a.id, rating: 5, adId: ad.id, comment: 'Synthetic' };
-  await call('POST', '/reviews', 400, a.token, review);
-  const created = await call('POST', '/reviews', 201, b.token, review);
+  await call('POST', '/reviews', 400, a.cookie, review);
+  const created = await call('POST', '/reviews', 201, b.cookie, review);
   const [read] = await call('GET', '/users/' + a.id + '/reviews', 200);
   assert.equal(read.id, created.id);
   assert.equal(read.authorId, b.id);
-  await call('DELETE', path, 204, a.token);
+  await call('DELETE', path, 204, a.cookie);
   assert.equal(await db.ad.count(), 0);
   assert.equal((await db.review.findUniqueOrThrow({ where: { id: created.id } })).adId, null);
   const msg = { title: 'CI', message: 'Synthetic' };
@@ -581,35 +597,43 @@ try {
     /rollback marker/,
   );
   assert.equal(await db.notification.count(), 0);
-  await call('POST', '/notifications/broadcast', 403, b.token, msg);
+  await call('POST', '/notifications/broadcast', 403, b.cookie, msg);
   await db.$transaction(async (tx) => {
     await tx.user.update({ where: { id: b.id }, data: { role: 'ADMIN' } });
   });
-  await call('GET', '/users', 401, b.token);
-  await call('GET', '/notifications/' + b.id, 401, b.token);
+  await call('GET', '/users', 401, b.cookie);
+  await call('GET', '/notifications/' + b.id, 401, b.cookie);
   const admin = await b.login();
   assert.equal(admin.user.role, 'ADMIN');
-  await call('GET', '/users', 200, admin.token);
-  assert.equal((await call('POST', '/notifications/broadcast', 201, admin.token, msg)).count, 2);
-  const [notice] = await call('GET', '/notifications/' + a.id, 200, a.token);
-  await call('GET', '/notifications/' + b.id, 403, a.token);
+  await call('GET', '/users', 200, admin.cookie);
+  assert.equal((await call('POST', '/notifications/broadcast', 201, admin.cookie, msg)).count, 2);
+  const [notice] = await call('GET', '/notifications/' + a.id, 200, a.cookie);
+  await call('GET', '/notifications/' + b.id, 403, a.cookie);
   const other = await db.notification.findFirstOrThrow({ where: { userId: b.id } });
-  await call('PATCH', '/notifications/' + other.id + '/read', 403, a.token);
-  await call('PATCH', '/notifications/' + notice.id + '/read', 200, a.token);
+  await call('PATCH', '/notifications/' + other.id + '/read', 403, a.cookie);
+  await call('PATCH', '/notifications/' + notice.id + '/read', 200, a.cookie);
   assert.equal(
     (await db.notification.findUniqueOrThrow({ where: { id: notice.id } })).isRead,
     true,
   );
   await db.user.update({ where: { id: b.id }, data: { role: 'SUPPLIER' } });
-  await call('GET', '/users', 401, admin.token);
-  await call('GET', '/notifications/' + b.id, 401, admin.token);
+  await call('GET', '/users', 401, admin.cookie);
+  await call(
+    'GET',
+    '/users',
+    401,
+    null,
+    undefined,
+    sign({ ...claims, userId: b.id, role: 'ADMIN' }),
+  );
+  await call('GET', '/notifications/' + b.id, 401, admin.cookie);
   const supplier = await b.login();
   assert.equal(supplier.user.role, 'SUPPLIER');
-  await call('GET', '/notifications/' + b.id, 200, supplier.token);
-  await call('GET', '/users', 403, supplier.token);
+  await call('GET', '/notifications/' + b.id, 200, supplier.cookie);
+  await call('GET', '/users', 403, supplier.cookie);
   await db.ad.create({ data: { ...data, authorId: a.id } });
   await db.user.delete({ where: { id: a.id } });
-  await call('GET', inbox, 401, a.token);
+  await call('GET', inbox, 401, a.cookie);
   console.log('Role changes require login; deleted user rejected');
   assert.equal(await db.review.count(), 0);
   assert.equal(await db.notification.count(), 1);

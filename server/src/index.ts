@@ -1,13 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import express, { NextFunction, Request, Response } from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import { PrismaClient, Prisma } from '@prisma/client';
-import authRoutes from './auth.js';
 import { createSessionHttp, sessionErrors } from './middleware/session.js';
-import { getAllowedOrigins, getPort, getSessionProfile } from './config.js';
-import { createRequireAuth, requireAdmin } from './middleware/auth.js';
+import { getSessionProfile } from './config.js';
 import {
   broadcastSchema,
   createAdSchema,
@@ -15,53 +11,30 @@ import {
   updateRoleSchema,
 } from './validation.js';
 
-import type { AuthPayload } from './validation.js';
+import type { Principal } from './validation.js';
 import type { Policy } from './services/session.js';
 
 const app = express();
-app.set('trust proxy', 'loopback');
-const prisma = new PrismaClient();
-const PORT = getPort();
+app.set('trust proxy', false);
 // The normal entry point must never advertise a test database based on env alone.
 const isE2E =
   process.env.NODE_ENV === 'test' &&
   process.env.WTB_E2E === '1' &&
   process.argv[1] === fileURLToPath(new URL('../e2e-api.mjs', import.meta.url));
 const profile = getSessionProfile(process.env, isE2E);
-const allowedOrigins = getAllowedOrigins();
-
+// Do not accept traffic until the real TLS and Nginx topology is verified in 12.8.3.
+if (profile.proxy) throw new Error('Production Session listener pending HTTPS acceptance');
+const prisma = new PrismaClient();
+const PORT = profile.port;
 app.disable('x-powered-by');
 app.use(helmet());
-
-// Ограничиваем чувствительные auth-эндпоинты от брутфорса/спама регистраций.
-const jwtLimiter = () =>
-  rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 20,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: 'Слишком много попыток. Попробуйте позже.' },
-  });
-
-const session = profile ? createSessionHttp(prisma, profile) : null;
-const requireAuth = createRequireAuth(prisma);
-if (session) app.use(session.guard);
-else
-  app.use(
-    cors(
-      allowedOrigins.length > 0
-        ? {
-            origin: allowedOrigins,
-          }
-        : undefined,
-    ),
-  );
+const session = createSessionHttp(prisma, profile);
+app.use(session.guard);
 app.use(express.json({ limit: '1mb' }));
-if (session) app.use('/api/auth', session.router);
-else app.use('/api/auth', jwtLimiter(), authRoutes);
+app.use('/api/auth', session.router);
 
 app.get('/api/health', (req, res) => {
-  if (isE2E && profile?.sqlite) {
+  if (isE2E && profile.sqlite) {
     res.set('X-WTB-E2E', 'sqlite');
     res.set('X-WTB-Auth', 'session');
     res.set('X-WTB-Fixture', process.cwd().split(/[\\/]/).pop()!);
@@ -91,20 +64,16 @@ function getParam(req: Request, name: string): string {
 type Reply = [number, unknown?];
 function protectedRoute(
   policy: (req: Request) => Policy,
-  action: (req: Request, tx: Prisma.TransactionClient, auth: AuthPayload) => Promise<Reply>,
+  action: (req: Request, tx: Prisma.TransactionClient, auth: Principal) => Promise<Reply>,
 ) {
   const handle = asyncHandler(async (req, res) => {
-    const [status, body] = session
-      ? await session.authorized(session.token(req), policy(req), (tx, auth) =>
-          action(req, tx, auth),
-        )
-      : await action(req, prisma, req.auth!);
+    const [status, body] = await session.authorized(session.token(req), policy(req), (tx, auth) =>
+      action(req, tx, auth),
+    );
     if (status === 204) res.status(status).end();
     else res.status(status).json(body);
   });
-  const checkAdmin = (req: Request, res: Response, next: NextFunction) =>
-    policy(req).admin ? requireAdmin(req, res, next) : next();
-  return session ? [handle] : [requireAuth, checkAdmin, handle];
+  return [handle];
 }
 
 app.get(
@@ -260,20 +229,9 @@ app.patch(
         return [400, { error: 'Неверная роль' }];
       }
       const id = getParam(req, 'id');
-      if (session) {
-        const user = await session.setRole(tx, id, parsed.data.role);
-        if (!user) return [404, { error: 'Пользователь не найден' }];
-        return [200, user];
-      }
-      const existing = await tx.user.findUnique({ where: { id } });
-      if (!existing) return [404, { error: 'Пользователь не найден' }];
-
-      const updatedUser = await tx.user.update({
-        where: { id },
-        data: { role: parsed.data.role },
-        select: { id: true, name: true, email: true, role: true },
-      });
-      return [200, updatedUser];
+      const user = await session.setRole(tx, id, parsed.data.role);
+      if (!user) return [404, { error: 'Пользователь не найден' }];
+      return [200, user];
     },
   ),
 );
@@ -347,21 +305,7 @@ app.use('/api', (req, res) => {
 // Глобальный обработчик ошибок — последний middleware в цепочке.
 // Перехватывает всё, что передано через next(err) из asyncHandler,
 // а также синхронные ошибки middleware (cors/express.json и т.п.).
-if (session) app.use(sessionErrors);
-app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  console.error('[unhandled]', err);
-
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    if (err.code === 'P2025') {
-      return res.status(404).json({ error: 'Запись не найдена' });
-    }
-    if (err.code === 'P2002') {
-      return res.status(409).json({ error: 'Запись с такими данными уже существует' });
-    }
-  }
-
-  res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-});
+app.use(sessionErrors);
 
 const host = isE2E ? '127.0.0.2' : '127.0.0.1';
 export const server = app.listen(PORT, host, () => {
@@ -372,13 +316,13 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
     console.error(`❌ Порт ${PORT} уже используется. Остановите другой процесс или задайте PORT.`);
   } else {
-    console.error('❌ Не удалось запустить сервер:', err);
+    console.error('❌ Не удалось запустить сервер');
   }
   process.exit(1);
 });
 
-process.on('unhandledRejection', (reason) => {
-  console.error('[unhandledRejection]', session ? 'Session API error' : reason);
+process.on('unhandledRejection', () => {
+  console.error('Session API error');
 });
 
 function shutdown() {

@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+if (process.env.WTB_AUTH_MODE !== undefined && process.env.WTB_AUTH_MODE !== 'session')
+  throw new Error('Invalid E2E mode');
 if (process.env.NODE_ENV !== 'test' || process.env.WTB_E2E !== '1') {
   throw new Error('E2E API requires the Playwright test environment.');
 }
@@ -23,8 +25,7 @@ Object.assign(process.env, {
   WTB_AUTH_MODE: 'session',
   WTB_SESSION_ORIGIN: 'http://127.0.0.1:4173',
   WTB_SESSION_HTTP: 'loopback',
-  ALLOWED_ORIGINS: 'http://127.0.0.1:4173',
-  JWT_SECRET: '',
+
   PRISMA_GENERATE_SKIP_AUTOINSTALL: '1',
   CHECKPOINT_DISABLE: '1',
 });
@@ -65,6 +66,6 @@ registerHooks({
 if ((await import('@prisma/client')).PrismaClient !== (await import(client)).PrismaClient) {
   throw new Error('E2E client resolution failed.');
 }
-process.env.JWT_SECRET = randomBytes(48).toString('hex');
+
 await import('tsx/esm');
 await import('./src/index.ts');

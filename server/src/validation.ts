@@ -41,22 +41,7 @@ export const createReviewSchema = z.object({
 
 const roleSchema = z.enum(['USER', 'ADMIN', 'CUSTOMER', 'SUPPLIER']);
 
-export const jwtPayloadSchema = z
-  .object({
-    userId: z
-      .string()
-      .regex(/^\S+$/)
-      .refine((id) => !id.includes('\0')),
-    role: roleSchema,
-    iat: z.number().int().positive(),
-    exp: z.number().int().positive(),
-  })
-  .refine(({ iat, exp }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return iat <= now && exp > now;
-  });
-
-export type AuthPayload = Pick<z.infer<typeof jwtPayloadSchema>, 'userId' | 'role'>;
+export type Principal = { userId: string; role: z.infer<typeof roleSchema> };
 
 export const updateRoleSchema = z.object({
   role: roleSchema,
