@@ -1,4 +1,7 @@
 import {
+  containerMember,
+  recordProcess,
+  limitProof,
   within,
   observe,
   remaining,
@@ -242,6 +245,10 @@ function coverageFiles(state, verify = false) {
   for (const name of files) {
     assert.match(name, /^coverage-\d+-\d+-\d+\.json$/);
     assert.equal(name.split('-')[1], state.pid);
+    if (verify) {
+      const created = Number(name.split('-')[2]);
+      assert.ok(created >= state.windowStart && created <= Date.now());
+    }
     const path = coverage + '/' + name;
     const meta = stat(path);
     assert.equal(sudo('stat', '-c', '%u:%h:%F', path), state.uid + ':1:regular file');
@@ -303,6 +310,9 @@ print(json.dumps({'throws':throws,**{f['functionName']:f['ranges'][0]['count'] f
   sudo('rmdir', coverage);
   delete state.coverage;
   delete state.pid;
+  delete state.ticks;
+  delete state.windowStart;
+  delete state.invocation;
   delete state.reject;
   save(state);
 }
@@ -373,14 +383,82 @@ export async function finishHost() {
 }
 function cleanup(probe = false) {
   const t = performance.now();
-  if (!probe) cleanupStarted = t;
+  if (!probe) cleanupStarted ??= t;
   try {
     return cleanupOwned(probe);
   } finally {
     console.log('Cleanup pass ms=' + Math.round(performance.now() - t));
   }
 }
-function cleanupOwned(probe) {
+
+export function stopUnits() {
+  guard();
+  cleanupStarted = performance.now();
+  cleanupOwned(false, true);
+}
+
+export function checkContainerProcesses(cid, docker) {
+  guard();
+  if (!entry(marker())) return;
+  const state = loadState();
+  assert.equal(state.container, cid);
+  if (!state.uid) return;
+  within(4000, () => {
+    const rows = docker(['top', cid, '-eo', 'pid,uid']).split('\n');
+    assert.match(rows.shift(), /^\s*PID\s+UID\s*$/);
+    assert.ok(rows.length > 0);
+    const pids = new Set();
+    for (const row of rows) {
+      const [, pid, uid] = row.match(/^\s*(\d+)\s+(\d+)\s*$/) ?? [];
+      assert.ok(pid && uid);
+      if (uid === state.uid) pids.add(pid);
+    }
+    const host = run('ps', '-eo', 'pid=,uid=')
+      .split('\n')
+      .map((row) => row.trim().split(/\s+/))
+      .filter(([, uid]) => uid === state.uid);
+    for (const [pid, uid] of host) {
+      const member = containerMember(cid, pids, pid, sudo('cat', '/proc/' + pid + '/cgroup'));
+      console.log(
+        'UID evidence PID=' +
+          pid +
+          ' UID=' +
+          uid +
+          ' top=' +
+          pids.has(pid) +
+          ' confirmed=' +
+          member,
+      );
+      assert.ok(member, 'Unattributed UID collision');
+    }
+    assert.equal(host.length, pids.size);
+    remaining(4000);
+    console.log('Container CID/label + top + cgroup confirmed shared UID processes=' + host.length);
+  });
+}
+
+export function cleanupHost() {
+  guard();
+  if (entry(marker())) {
+    const { container } = loadState();
+    assert.match(container, /^[a-f0-9]{64}$/);
+    for (const filter of ['id=' + container, 'label=wtb.ci=' + runId()])
+      assert.equal(
+        run(
+          'docker',
+          '--host=unix:///var/run/docker.sock',
+          'ps',
+          '-aq',
+          '--no-trunc',
+          '--filter',
+          filter,
+        ),
+        '',
+      );
+  }
+  releaseMarker = cleanup();
+}
+function cleanupOwned(probe, stopOnly = false) {
   guard();
   const tmp = marker() + '.next';
   let tempFailed = false;
@@ -450,6 +528,11 @@ function cleanupOwned(probe) {
     absent(link);
     released('credential', () => absent(credential));
   });
+  if (stopOnly) {
+    if (errors.length) throw Error('Unit stop incomplete');
+    console.log('Service stop verified before disconnect');
+    return;
+  }
   const idle = step('processes', () => {
     assert.ok(webGone && apiGone);
     waitForIdle(uid, root, web);
@@ -540,29 +623,12 @@ function cleanupOwned(probe) {
     }
     assert.equal(account('passwd', user), null);
   });
-  step('group', () => {
-    const pendingGroup = 'wtbg-' + id;
-    const temp = account('group', pendingGroup);
-    if (temp) {
-      assert.ok(state.groupPlanned && temp[2] === gid && temp[3] === '');
-      sudo('groupdel', pendingGroup);
-    }
-    const g = account('group', group);
-    if (g) {
-      assert.ok(userGone && idle && dirGone && rootGone);
-      assert.ok(state.groupRename);
-      assert.equal(g[2], gid);
-      assert.equal(g[3], '');
-      sudo('groupdel', group);
-    }
-    assert.equal(account('group', group), null);
-    assert.equal(account('group', pendingGroup), null);
-  });
+  step('group', () => cleanupGroups(state, { idle, dirGone, rootGone, userGone }, account, sudo));
   step('web-ports', () =>
     assert.equal(run('ss', '-Hltn', '( sport = :443 or sport = :8080 )'), ''),
   );
   step('journal-after', () => scan(state, 'after cleanup'));
-  if (errors.length) throw Error('Cleanup incomplete: ' + errors.join(', '));
+  checkCleanupErrors(errors);
   absent(tmp);
   return () => {
     assert.equal(loadState().id, id);
@@ -573,6 +639,31 @@ function cleanupOwned(probe) {
       'Verified service, processes, sockets, credential, users, directories, web ports and marker absent',
     );
   };
+}
+
+// Use the same checks in the host cleanup and the in-memory regression probes.
+export function cleanupGroups(state, { idle, dirGone, rootGone, userGone }, account, sudo) {
+  const { id, gid } = state;
+  const pendingGroup = 'wtbg-' + id;
+  const temp = account('group', pendingGroup);
+  if (temp) {
+    assert.ok(idle && dirGone && rootGone && userGone);
+    assert.ok(state.groupPlanned && temp[2] === gid && temp[3] === '');
+    sudo('groupdel', pendingGroup);
+  }
+  const g = account('group', group);
+  if (g) {
+    assert.ok(idle && dirGone && rootGone && userGone);
+    assert.ok(state.groupRename);
+    assert.equal(g[2], gid);
+    assert.equal(g[3], '');
+    sudo('groupdel', group);
+  }
+  assert.equal(account('group', group), null);
+  assert.equal(account('group', pendingGroup), null);
+}
+export function checkCleanupErrors(errors) {
+  if (errors.length) throw Error('Cleanup incomplete: ' + errors.join(', '));
 }
 
 async function until(predicate, signal, ms = 12000) {
@@ -1070,7 +1161,13 @@ export async function testService({
         root +
         '/ci/start.sh',
     );
-    const ids = new Set();
+    const ids = new Set(),
+      starts = new Set();
+    const startTicks = (pid) =>
+      sudo('cat', '/proc/' + pid + '/stat')
+        .split(') ')
+        .at(-1)
+        .split(/\s+/)[19];
     async function exerciseAcl(label, spec = baseAcl, extra) {
       stage = label;
       const reject = spec !== baseAcl,
@@ -1157,10 +1254,14 @@ export async function testService({
       }
       inv = prop('InvocationID');
       assert.ok(!ids.has(inv));
-      ids.add(inv);
+
       const pid = prop('MainPID');
       assert.match(pid, /^[1-9]\d*$/);
+      const ticks = startTicks(pid);
+      recordProcess(ids, starts, inv, pid, ticks);
       state.pid = pid;
+      state.invocation = inv;
+      state.ticks = ticks;
       save(state);
       operation = 'current pre and main namespace evidence';
       const nsId = sudo('readlink', '/proc/' + pid + '/ns/mnt');
@@ -1193,6 +1294,11 @@ export async function testService({
 
       assert.equal(prop('MainPID'), pid);
       assert.equal(prop('InvocationID'), inv);
+      assert.equal(startTicks(pid), ticks);
+      assert.equal(stat(coverage), state.coverage);
+      assert.equal(sudo('ls', '-A1', coverage), '');
+      state.windowStart = Date.now();
+      save(state);
       writeFileSync(root + '/ci/go-' + inv, '', { flag: 'wx' });
       if (reject) {
         operation = 'application ACL rejection';
@@ -1210,7 +1316,10 @@ export async function testService({
         await stopHealthy();
       }
       operation = 'production branch evidence';
+      assert.equal(state.invocation, inv);
+      assert.equal(state.ticks, ticks);
       coverageFiles(state, true);
+      console.log('ACL run verified invocation=' + inv + ' pid=' + pid + ' startTicks=' + ticks);
       console.log('ACL verified ' + label);
     }
     await exerciseAcl('positive ACL');
@@ -1226,6 +1335,8 @@ export async function testService({
       await exerciseAcl(name, spec, extra);
       await exerciseAcl('restored after ' + name);
     }
+    assert.equal(ids.size, 7);
+    assert.equal(starts.size, 7);
     state.ownerTest = true;
     save(state);
     sudo('chown', 'root', dir);
@@ -1441,19 +1552,169 @@ export async function testService({
         assert.ok(forced ? ms >= 19000 && ms < 30000 : ms < 20000);
       });
     }
+    // configure resets the preceding failed unit before the first counted start.
     configure(normal);
+    const systemdVersion = run('systemctl', '--version').match(/^systemd \d+/);
+    assert.ok(systemdVersion);
+    console.log(systemdVersion[0]);
+    function policy() {
+      for (const [key, value] of Object.entries({
+        Restart: 'on-failure',
+        RestartUSec: '5s',
+        StartLimitIntervalUSec: '2min',
+        StartLimitBurst: '3',
+      })) {
+        assert.equal(prop(key), value, key);
+        console.log('Policy ' + key + '=' + value);
+      }
+    }
+    function noJob() {
+      assert.equal(run('systemctl', 'list-jobs', '--no-legend', '--no-pager', unit), '');
+    }
+    function cursor() {
+      const c = JSON.parse(
+        sudo('journalctl', '-b', '--no-pager', '-n', '1', '-o', 'json', '_PID=1'),
+      ).__CURSOR;
+      assert.ok(typeof c === 'string' && c.length > 0);
+      return c;
+    }
+    function evidence(after) {
+      const data = sudo(
+        'journalctl',
+        '-b',
+        '--no-pager',
+        '--after-cursor=' + after,
+        '-u',
+        unit,
+        '-o',
+        'json',
+      );
+      const rows = data
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const denied = rows.some(
+        (row) => row._PID === '1' && row.MESSAGE === unit + ': Start request repeated too quickly.',
+      );
+      const refusals = new Set();
+      for (const row of rows) {
+        if (row._SYSTEMD_UNIT !== unit || row.MESSAGE !== 'Production startup refused') continue;
+        assert.match(row._SYSTEMD_INVOCATION_ID, /^[0-9a-f]{32}$/);
+        refusals.add(row._SYSTEMD_INVOCATION_ID);
+      }
+      return { denied, refusals };
+    }
+    const fields =
+      'ActiveState,SubState,Result,NRestarts,MainPID,ExecMainCode,ExecMainStatus,InvocationID,ExecMainPID';
+    let previous = '';
+    function transition() {
+      const output = run('systemctl', 'show', '--all', '--property=' + fields, unit);
+      const row = Object.fromEntries(output.split('\n').map((line) => line.split('=')));
+      for (const key of fields.split(',')) {
+        assert.match(
+          row[key],
+          key === 'InvocationID' ? /^(?:[a-f0-9]{32})?$/ : /^[a-z0-9-]{1,48}$/,
+        );
+      }
+      const summary = fields
+        .split(',')
+        .map((key) => key + '=' + row[key])
+        .join(' ');
+      if (summary !== previous) {
+        console.log('Transition ' + summary);
+        previous = summary;
+      }
+      return row;
+    }
+    async function quiet(terminal) {
+      const began = performance.now();
+      await until(
+        () => {
+          assert.deepEqual(transition(), terminal);
+          noJob();
+          noListener();
+          return performance.now() - began >= 5500;
+        },
+        signal,
+        7000,
+      );
+      console.log('No restart after limit ms=' + Math.round(performance.now() - began));
+    }
+
+    policy();
+    noJob();
     const victim = await start();
-    ctl('reset-failed', unit);
     stage = 'crash and restart limit';
+    operation = 'check victim and restart policy';
+    policy();
+    noJob();
+    const first = transition();
+    assert.equal(first.MainPID, victim);
+    assert.equal(first.NRestarts, '0');
+    assert.match(first.InvocationID, /^[0-9a-f]{32}$/);
+    const after = cursor();
+    assert.equal(prop('MainPID'), victim);
+    operation = 'SIGKILL and automatic restarts';
     sudo('kill', '-KILL', victim);
-    await until(
-      () => prop('ActiveState') === 'failed' && prop('Result') === 'start-limit-hit',
-      signal,
-      32000,
-    );
-    assert.ok(Number(prop('NRestarts')) >= 2);
+    const begin = performance.now();
+    await within(32000, async () => {
+      let terminal;
+      let killed = false;
+      await until(
+        () => {
+          const row = transition();
+          if (row.ExecMainPID === victim && row.ExecMainCode === '2' && row.ExecMainStatus === '9')
+            killed = true;
+          if (row.ActiveState !== 'failed' || row.MainPID !== '0') return false;
+          const proof = evidence(after);
+          if (!proof.denied || proof.refusals.size < 2) return false;
+          assert.ok(killed);
+          assert.equal(proof.refusals.size, 2);
+          assert.ok(!proof.refusals.has(first.InvocationID));
+          limitProof(row, proof.denied, true);
+          terminal = row;
+          return true;
+        },
+        signal,
+        32000,
+      );
+      operation = 'automatic limit stability';
+      await quiet(terminal);
+      console.log(
+        'SIGKILL, two automatic invocations and manager start denial verified ms=' +
+          Math.round(performance.now() - begin),
+      );
+    });
     scan(state, 'crash and restart limit');
     removeOwned();
+    ctl('reset-failed', unit);
+    // A successful stop leaves Result=success, so the limiter must expose its own result.
+    // Keep the unit referenced across stops by using restart jobs.
+    await start();
+    await start('restart');
+    await start('restart');
+    stage = 'explicit start limit';
+    operation = 'fourth start refused by manager';
+    noJob();
+    const limitCursor = cursor();
+    await within(32000, async () => {
+      assert.throws(
+        () => ctl('restart', unit),
+        (e) => Number.isInteger(e.status) && e.status > 0,
+      );
+      let terminal;
+      await until(() => {
+        const row = transition();
+        if (row.ActiveState !== 'failed' || !evidence(limitCursor).denied) return false;
+        limitProof(row, true, false);
+        terminal = row;
+        return true;
+      }, signal);
+      await quiet(terminal);
+      absent(socket);
+      delete state.socket;
+      save(state);
+    });
     ctl('reset-failed', unit);
     await start();
     await stopHealthy();
@@ -1493,12 +1754,6 @@ export async function testService({
         if (failedScenario && entry(marker())) scan(state, 'interrupted or failed');
       },
     ],
-    [
-      'service cleanup',
-      () => {
-        releaseMarker = cleanup();
-      },
-    ],
   ]);
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
@@ -1506,7 +1761,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
     [
       'fallback cleanup',
       () => {
-        releaseMarker = cleanup();
+        stopUnits();
+        cleanupHost();
       },
     ],
     ['fallback postconditions', finishHost],

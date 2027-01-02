@@ -1,4 +1,4 @@
-import { dockerOptions, runSteps } from './ci-steps.mjs';
+import { dockerOptions, runSteps, teardown } from './ci-steps.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -760,47 +760,55 @@ async function integration() {
     await httpsSuite(db, appUrl, id, interrupted.signal);
   }
 }
-await runSteps([
-  ['integration', integration],
-  ['stopApi', stopApi],
-  ['disconnect runtime', () => db?.$disconnect()],
-  ['disconnect fixtures', () => fixtures?.$disconnect()],
-  [
-    'container cleanup',
-    () => {
-      if (container) {
-        if (systemdJob) {
-          assert.equal(
-            docker([
-              'ps',
-              '-aq',
-              '--no-trunc',
-              '--filter',
-              'id=' + container,
-              '--filter',
-              'label=wtb.ci=' + run,
-            ]),
-            container,
-          );
-        }
-        docker(['rm', '-fv', container]);
-        console.log('Test container removed');
-      }
+
+function verifyContainer() {
+  assert.match(container, /^[a-f0-9]{64}$/);
+  assert.equal(
+    docker([
+      'ps',
+      '-aq',
+      '--no-trunc',
+      '--filter',
+      'id=' + container,
+      '--filter',
+      'label=wtb.ci=' + run,
+    ]),
+    container,
+  );
+}
+async function cleanupIntegration() {
+  const host = systemdJob ? await import('./systemd.mjs') : undefined;
+  await teardown({
+    stop: async () => {
+      await runSteps([
+        ['stopApi', stopApi],
+        ['stop units', () => host?.stopUnits()],
+      ]);
     },
-  ],
-  [
-    'container postcondition',
-    () => {
-      if (systemdJob && container)
+    runtime: () => db?.$disconnect(),
+    fixtures: () => fixtures?.$disconnect(),
+    evidence: () => {
+      if (!host || !container) return;
+      verifyContainer();
+      host.checkContainerProcesses(container, docker);
+    },
+    remove: () => {
+      if (!container) return;
+      verifyContainer();
+      docker(['rm', '-fv', container]);
+      console.log('Test container removed');
+    },
+    absent: () => {
+      if (container)
         assert.equal(docker(['ps', '-aq', '--no-trunc', '--filter', 'id=' + container]), '');
     },
-  ],
-  [
-    'host postconditions',
-    async () => {
-      if (systemdJob) await (await import('./systemd.mjs')).finishHost();
-    },
-  ],
+    host: () => host?.cleanupHost(),
+    finish: () => host?.finishHost(),
+  });
+}
+await runSteps([
+  ['integration', integration],
+  ['cleanup', cleanupIntegration],
 ]).catch(() => {
   process.exitCode = 1;
 });

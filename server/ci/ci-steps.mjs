@@ -102,3 +102,74 @@ export function observe(check, ms = 4000) {
     }
   });
 }
+
+// The workload may fail. Teardown still runs; a failed teardown never commits the marker.
+export async function teardown(steps, report) {
+  let complete = true;
+  const attempt = (label, fn) => [
+    label,
+    async () => {
+      try {
+        await fn();
+      } catch (error) {
+        complete = false;
+        throw error;
+      }
+    },
+  ];
+  await runSteps(
+    [
+      attempt('stop services', steps.stop),
+      attempt('disconnect runtime', steps.runtime),
+      attempt('disconnect fixtures', steps.fixtures),
+      attempt('container process evidence', steps.evidence),
+      attempt('container cleanup', steps.remove),
+      attempt('container postcondition', steps.absent),
+      [
+        'host cleanup',
+        async () => {
+          assert.ok(complete);
+          await steps.host();
+        },
+      ],
+      ['host postconditions', steps.finish],
+    ],
+    report,
+  );
+}
+
+export function containerMember(cid, pids, pid, cgroups) {
+  assert.match(cid, /^[a-f0-9]{64}$/);
+  return (
+    pids.has(pid) &&
+    cgroups.split('\n').some((row) =>
+      row
+        .split(':')
+        .slice(2)
+        .join(':')
+        .split('/')
+        .some((name) => name === cid || name === 'docker-' + cid + '.scope'),
+    )
+  );
+}
+
+export function recordProcess(ids, starts, invocation, pid, ticks) {
+  assert.match(invocation, /^[a-f0-9]{32}$/);
+  assert.match(pid, /^[1-9]\d*$/);
+  assert.match(ticks, /^[1-9]\d*$/);
+  const key = pid + ':' + ticks;
+  assert.ok(!ids.has(invocation) && !starts.has(key));
+  ids.add(invocation);
+  starts.add(key);
+}
+
+export function limitProof(snapshot, managerDenied, automatic) {
+  assert.equal(snapshot.ActiveState, 'failed');
+  assert.equal(snapshot.MainPID, '0');
+  assert.ok(managerDenied);
+  if (automatic) {
+    assert.equal(snapshot.NRestarts, '3');
+    // v255 can retain the prior failure in service_enter_dead.
+    assert.ok(['exit-code', 'start-limit-hit'].includes(snapshot.Result));
+  } else assert.equal(snapshot.Result, 'start-limit-hit');
+}

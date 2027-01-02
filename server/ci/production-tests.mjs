@@ -482,3 +482,142 @@ console.log('Passive import and real entrypoint configuration refusals OK');
       elapsed,
   );
 }
+
+{
+  const { containerMember, teardown, recordProcess, limitProof } = await import('./ci-steps.mjs');
+  const cid = 'a'.repeat(64),
+    pids = new Set(['123']);
+  const group = '0::/system.slice/docker-' + cid + '.scope';
+  assert.ok(containerMember(cid, pids, '123', group));
+  assert.ok(containerMember(cid, pids, '123', '1:cpu:/docker/' + cid));
+  assert.ok(!containerMember(cid, pids, '124', group));
+  assert.ok(!containerMember(cid, pids, '123', group.replace(cid, 'b'.repeat(64))));
+  assert.ok(!containerMember(cid, pids, '123', group.replace(cid, cid + '1')));
+  assert.throws(() => containerMember('short', pids, '123', group));
+  const order = ['stop', 'runtime', 'fixtures', 'evidence', 'remove', 'absent', 'host', 'finish'];
+  for (const fail of [null, ...order]) {
+    const calls = [];
+    const ops = Object.fromEntries(
+      order.map((key) => [
+        key,
+        async () => {
+          calls.push(key);
+          if (key === fail) throw Error('synthetic');
+        },
+      ]),
+    );
+    if (fail)
+      await assert.rejects(
+        teardown(ops, () => {}),
+        AggregateError,
+      );
+    else await teardown(ops);
+    assert.deepEqual(
+      calls,
+      fail && order.indexOf(fail) < 6 ? order.filter((x) => x !== 'host') : order,
+    );
+  }
+  const ids = new Set(),
+    starts = new Set(),
+    one = 'a'.repeat(32),
+    two = 'b'.repeat(32);
+  recordProcess(ids, starts, one, '123', '101');
+  assert.throws(() => recordProcess(ids, starts, one, '124', '102'));
+  assert.throws(() => recordProcess(ids, starts, two, '123', '101'));
+  recordProcess(ids, starts, two, '123', '102');
+  const stopped = { ActiveState: 'failed', MainPID: '0', NRestarts: '3', Result: 'exit-code' };
+  assert.throws(() => limitProof(stopped, false, true));
+  assert.throws(() => limitProof(stopped, true, false));
+  assert.throws(() => limitProof({ ...stopped, NRestarts: '1' }, true, true));
+  assert.throws(() => limitProof({ ...stopped, MainPID: '123' }, true, true));
+  limitProof(stopped, true, true);
+  limitProof({ ...stopped, Result: 'start-limit-hit' }, true, false);
+  console.log(
+    'SYS-01-B UID attribution and teardown barriers, A-05 PID reuse, A-06 manager and explicit limit evidence OK',
+  );
+}
+
+{
+  const { cleanupGroups, checkCleanupErrors } = await import('./systemd.mjs');
+  const { removeOwnedEntry } = await import('./ci-steps.mjs');
+  const state = { id: 'a'.repeat(20), gid: '32000', groupPlanned: true, groupRename: true };
+  const ready = { idle: true, dirGone: true, userGone: true, rootGone: true };
+  function fixture(name) {
+    const groups = new Map();
+    if (name) groups.set(name, [name, 'x', state.gid, '']);
+    const deleted = [];
+    const clean = (conditions, owner = state) =>
+      cleanupGroups(
+        owner,
+        conditions,
+        (kind, key) => {
+          assert.equal(kind, 'group');
+          return groups.get(key) ?? null;
+        },
+        (action, key) => {
+          assert.equal(action, 'groupdel');
+          deleted.push(key);
+          assert.ok(groups.delete(key));
+        },
+      );
+    return { clean, groups, deleted };
+  }
+  // R01: the mismatched inode survives, the independently owned sibling is removed.
+  const tree = new Map([
+    ['database', 'foreign'],
+    ['invalid', 'owned'],
+  ]);
+  const errors = [];
+  function step(label, fn) {
+    try {
+      fn();
+      return true;
+    } catch {
+      errors.push(label);
+      return false;
+    }
+  }
+  const rootGone = step('private-tree', () => {
+    for (const name of tree.keys()) {
+      step('private-tree entry', () =>
+        removeOwnedEntry(
+          'owned',
+          () => tree.get(name),
+          () => tree.delete(name),
+        ),
+      );
+    }
+    assert.equal(tree.size, 0);
+  });
+  assert.equal(rootGone, false);
+  const missing = fixture();
+  step('group', () => missing.clean({ ...ready, rootGone }, { id: state.id }));
+  assert.throws(
+    () => checkCleanupErrors(errors),
+    /^Error: Cleanup incomplete: private-tree entry, private-tree$/,
+  );
+  assert.deepEqual([...tree], [['database', 'foreign']]);
+  assert.deepEqual(missing.deleted, []);
+  console.log('SYS-01-B.1 R01 foreign inode preserved, no spurious group error OK');
+  for (const name of ['wtbg-' + state.id, 'wtb-proxy']) {
+    const test = fixture(name);
+    for (const condition of Object.keys(ready)) {
+      assert.throws(() => test.clean({ ...ready, [condition]: false }), { code: 'ERR_ASSERTION' });
+    }
+    assert.throws(() => test.clean(ready, { ...state, groupPlanned: false, groupRename: false }), {
+      code: 'ERR_ASSERTION',
+    });
+    assert.throws(() => test.clean(ready, { ...state, gid: '32001' }), { code: 'ERR_ASSERTION' });
+    test.groups.get(name)[3] = 'member';
+    assert.throws(() => test.clean(ready), { code: 'ERR_ASSERTION' });
+    test.groups.get(name)[3] = '';
+    assert.deepEqual(test.deleted, []);
+    assert.ok(test.groups.has(name));
+    console.log('SYS-01-B.1 R02 protected group retained OK', name);
+    test.clean(ready);
+    test.clean(ready);
+    assert.deepEqual(test.deleted, [name]);
+    assert.equal(test.groups.size, 0);
+    console.log('SYS-01-B.1 R03 confirmed group removed once OK', name);
+  }
+}
