@@ -260,3 +260,123 @@ for (const invalid of [
   );
 }
 console.log('Passive import and real entrypoint configuration refusals OK');
+
+// No systemd, Docker, filesystem deletion or database required.
+{
+  const { runSteps, removeOwnedEntry } = await import('./ci-steps.mjs');
+  const primary = Object.assign(new Error('synthetic-private-value'), {
+    status: 7,
+    stderr: 'synthetic-private-value',
+  });
+  const cleanupError = new Error('cleanup detail');
+  const checkError = new Error('postcondition detail');
+  for (const expected of [
+    [primary],
+    [cleanupError],
+    [primary, cleanupError],
+    [primary, cleanupError, checkError],
+  ]) {
+    const messages = [],
+      seen = [];
+    const step = (label, error) => [
+      label,
+      () => {
+        seen.push(label);
+        if (expected.includes(error)) throw error;
+      },
+    ];
+    await assert.rejects(
+      runSteps(
+        [step('scenario', primary), step('cleanup', cleanupError), step('verify', checkError)],
+        (line) => messages.push(line),
+      ),
+      (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.errors.length, expected.length);
+        expected.forEach((cause, i) => assert.equal(error.errors[i], cause));
+        return true;
+      },
+    );
+    assert.deepEqual(seen, ['scenario', 'cleanup', 'verify']);
+    assert.equal(messages.length, expected.length);
+    assert.ok(!messages.join('').includes('synthetic-private-value'));
+  }
+  let actual = 'foreign',
+    removed = 0;
+  const clean = () => {
+    if (actual)
+      removeOwnedEntry(
+        'owned',
+        () => actual,
+        () => {
+          actual = null;
+          removed++;
+        },
+      );
+  };
+  assert.throws(clean);
+  assert.equal(removed, 0);
+  assert.equal(actual, 'foreign');
+  actual = 'owned';
+  await runSteps([
+    ['cleanup', clean],
+    ['retry', clean],
+  ]);
+  assert.equal(removed, 1);
+  console.log(
+    'SYS-01 scenario, cleanup, combined failures, postconditions, redaction, retry and ownership OK',
+  );
+}
+
+{
+  const { finishChecked } = await import('./ci-steps.mjs');
+  let marker = true,
+    scanned = false;
+  const release = () => {
+    marker = false;
+  };
+  await assert.rejects(
+    finishChecked(
+      [
+        [
+          'verifyHost',
+          () => {
+            throw Error('fixture');
+          },
+        ],
+        [
+          'journal',
+          () => {
+            scanned = true;
+          },
+        ],
+      ],
+      release,
+      () => {},
+    ),
+    AggregateError,
+  );
+  assert.ok(marker && scanned);
+  await finishChecked([['verifyHost', () => {}]], release);
+  assert.equal(marker, false);
+  const probe = child([
+    '--input-type=module',
+    '-e',
+    `
+   import {runSteps} from './ci/ci-steps.mjs';
+   const fail=()=>{throw Object.assign(new Error('private-test-string'),{stderr:'private-test-string',status:9})};
+   await runSteps([['scenario',fail],['scan',fail],['cleanup',fail],['verifyHost',fail]]).catch(()=>{process.exitCode=1});
+ `,
+  ]);
+  assert.equal(probe.status, 1);
+  assert.equal(probe.stdout, '');
+  assert.ok(!probe.stderr.includes('private-test-string'));
+  assert.deepEqual(
+    probe.stderr
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.split(' ')[1]),
+    ['scenario', 'scan', 'cleanup', 'verifyHost'],
+  );
+  console.log('SYS-01 retained marker on failure, nonzero process exit and safe diagnostics OK');
+}

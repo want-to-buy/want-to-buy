@@ -1,3 +1,4 @@
+import { finishChecked, diagnostic, runSteps, removeOwnedEntry } from './ci-steps.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -60,13 +61,17 @@ function guard() {
   assert.match(env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT, /^\d+-\d+$/);
 }
 export function verifyHost() {
+  checkHost();
+  absent(marker());
+}
+function checkHost() {
   guard();
   assert.equal(
     run('ss', '-Hltn', '( sport = :5432 or sport = :443 or sport = :8080 )'),
     '',
     'Occupied port',
   );
-  for (const p of [link, dir, marker(), marker() + '.next', '/run/credentials/' + unit]) absent(p);
+  for (const p of [link, dir, marker() + '.next', '/run/credentials/' + unit]) absent(p);
   assert.equal(prop('LoadState'), 'not-found');
   for (const [type, name] of [
     ['passwd', user],
@@ -150,7 +155,83 @@ function scan(state, phase) {
   console.log('Journal sampled without raw output: ' + phase);
   return text;
 }
-function cleanup() {
+// Retry only observations, never destructive operations or identity checks.
+function released(label, check) {
+  const start = performance.now();
+  while (true) {
+    try {
+      check();
+      break;
+    } catch (e) {
+      if (performance.now() - start >= 4000) {
+        console.error(diagnostic('release ' + label, e));
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  console.log('Absent ' + label + ' ms=' + Math.round(performance.now() - start));
+}
+let releaseMarker;
+export async function finishHost() {
+  guard();
+  await finishChecked(
+    [
+      [
+        'container ID absence',
+        () => {
+          if (!entry(marker())) return;
+          const { container } = loadState();
+          assert.match(container, /^[a-f0-9]{64}$/);
+          assert.equal(
+            run(
+              'docker',
+              '--host=unix:///var/run/docker.sock',
+              'ps',
+              '-aq',
+              '--no-trunc',
+              '--filter',
+              'id=' + container,
+            ),
+            '',
+          );
+        },
+      ],
+      ['verifyHost', checkHost],
+      [
+        'container label absence',
+        () =>
+          assert.equal(
+            run(
+              'docker',
+              '--host=unix:///var/run/docker.sock',
+              'ps',
+              '-aq',
+              '--no-trunc',
+              '--filter',
+              'label=wtb.ci=' + runId(),
+            ),
+            '',
+          ),
+      ],
+      [
+        'journal postconditions',
+        () => {
+          if (entry(marker())) scan(loadState(), 'postconditions');
+        },
+      ],
+    ],
+    () => {
+      if (entry(marker()) || releaseMarker) {
+        assert.ok(releaseMarker);
+        releaseMarker();
+      }
+      absent(marker());
+    },
+  );
+  console.log('Verified disposable container absent, all ports released and host clean');
+}
+function cleanup(probe = false) {
   guard();
   const tmp = marker() + '.next';
   let tempFailed = false;
@@ -164,7 +245,8 @@ function cleanup() {
       if (entry(marker())) assert.equal(pending.id, loadState().id);
       unlinkSync(tmp);
     }
-  } catch {
+  } catch (error) {
+    console.error(diagnostic('cleanup pending marker', error));
     tempFailed = true;
   }
   if (!entry(marker())) {
@@ -179,8 +261,10 @@ function cleanup() {
   const step = (label, fn) => {
     try {
       fn();
+      if (!probe) console.log('Cleanup OK ' + label);
       return true;
-    } catch {
+    } catch (error) {
+      if (!probe) console.error(diagnostic('cleanup ' + label, error));
       errors.push(label);
       return false;
     }
@@ -192,8 +276,10 @@ function cleanup() {
       assert.equal(prop('Description', web + '.service'), 'WTB-' + web);
       ctl('stop', web + '.service');
     }
-    absent('/run/' + web);
-    assert.equal(prop('LoadState', web + '.service'), 'not-found');
+    released('nginx unit', () => {
+      absent('/run/' + web);
+      assert.equal(prop('LoadState', web + '.service'), 'not-found');
+    });
   });
   const apiGone = step('service', () => {
     if (entry(link)) {
@@ -206,14 +292,14 @@ function cleanup() {
         assert.equal(prop('Description'), 'WTB Session API ' + id);
         ctl('stop', unit);
         if (prop('ActiveState') === 'failed') ctl('reset-failed', unit);
-        assert.equal(prop('MainPID'), '0');
+        released('API PID', () => assert.equal(prop('MainPID'), '0'));
       }
       sudo('unlink', link);
     }
     if (state.unit) ctl('daemon-reload');
-    assert.equal(prop('LoadState'), 'not-found');
+    released('API unit', () => assert.equal(prop('LoadState'), 'not-found'));
     absent(link);
-    absent(credential);
+    released('credential', () => absent(credential));
   });
   const idle = step('processes', () => {
     assert.ok(webGone && apiGone);
@@ -282,13 +368,18 @@ function cleanup() {
         step('private-tree entry', () => {
           assert.ok(state.entries.includes(name));
           const path = join(root, name);
-          assert.equal(identity(path), state.nodes[name]);
-          if (name === 'bad' && entry(path + '/credentials')) {
-            assert.equal(identity(path + '/credentials'), state.bad);
-            sudo('chown', String(process.getuid()), path + '/credentials');
-            chmodSync(path + '/credentials', 0o700);
-          }
-          rmSync(path, { recursive: true });
+          removeOwnedEntry(
+            state.nodes[name],
+            () => identity(path),
+            () => {
+              if (name === 'bad' && entry(path + '/credentials')) {
+                assert.equal(identity(path + '/credentials'), state.bad);
+                sudo('chown', String(process.getuid()), path + '/credentials');
+                chmodSync(path + '/credentials', 0o700);
+              }
+              rmSync(path, { recursive: true });
+            },
+          );
         });
       }
       assert.equal(lstatSync(root).ino, state.root);
@@ -330,13 +421,16 @@ function cleanup() {
   );
   step('journal-after', () => scan(state, 'after cleanup'));
   if (errors.length) throw Error('Cleanup incomplete: ' + errors.join(', '));
-  assert.equal(loadState().id, id);
-  unlinkSync(marker());
-  absent(marker());
   absent(tmp);
-  console.log(
-    'Verified service, processes, sockets, credential, users, directories, web ports and marker absent',
-  );
+  return () => {
+    assert.equal(loadState().id, id);
+    unlinkSync(marker());
+    absent(marker());
+    absent(tmp);
+    console.log(
+      'Verified service, processes, sockets, credential, users, directories, web ports and marker absent',
+    );
+  };
 }
 
 async function until(predicate, signal, ms = 12000) {
@@ -371,6 +465,7 @@ export async function testService({
     web = 'wtb-web-' + id;
   const state = {
     id,
+    container,
     run: env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT,
     hashes: secrets.map(digest),
     nodes: {},
@@ -390,7 +485,42 @@ export async function testService({
       unit,
     ],
   };
-  let stage = 'setup';
+  let stage = 'setup',
+    operation = 'initialize';
+  function measure(label, fn) {
+    operation = label;
+    const then = performance.now();
+    const value = fn();
+    console.log(
+      'Check OK ' + stage + ' / ' + label + ' ms=' + Math.round(performance.now() - then),
+    );
+    return value;
+  }
+  function snapshot() {
+    if (stage === 'positive ACL') {
+      // systemd may include arguments in this property. Only emit numeric statuses.
+      const statuses = Array.from(
+        prop('ExecStartPre').matchAll(/status=(\d{1,3})\b/g),
+        (m) => m[1],
+      ).slice(0, 3);
+      console.error('Mount / readable / source-denied prechecks exit codes=' + statuses.join(','));
+    }
+    const active = prop('ActiveState'),
+      result = prop('Result'),
+      status = prop('ExecMainStatus');
+    console.error(
+      'Service state=' +
+        (['failed', 'active', 'activating', 'inactive', 'deactivating'].includes(active)
+          ? active
+          : 'unknown') +
+        ' result=' +
+        (['success', 'exit-code', 'signal', 'start-limit-hit', 'timeout'].includes(result)
+          ? result
+          : 'unknown') +
+        ' exit=' +
+        (/^\d{1,3}$/.test(status) ? status : 'unknown'),
+    );
+  }
   absent(root);
   function track(name) {
     assert.ok(state.entries.includes(name));
@@ -410,7 +540,7 @@ export async function testService({
     state.runnerOwned = true;
     save(state);
   }
-  try {
+  async function exerciseService() {
     // Interrupt setup before any fixed-name resource, then prove foreign inode refusal.
     begin();
     const probe = root + '/database';
@@ -420,12 +550,16 @@ export async function testService({
     track('invalid');
     writeFileSync(probe, 'foreign fixture', { flag: 'wx', mode: 0o600 });
     const foreign = identity(probe);
-    assert.throws(cleanup, /^Error: Cleanup incomplete: private-tree entry, private-tree$/);
+    assert.throws(
+      () => cleanup(true),
+      /^Error: Cleanup incomplete: private-tree entry, private-tree$/,
+    );
     absent(root + '/invalid'); // the independently owned sibling was removed
     assert.equal(identity(probe), foreign);
     assert.equal(readFileSync(probe, 'utf8'), 'foreign fixture');
     unlinkSync(probe); // only the sentinel created above
-    cleanup();
+    const releaseProbe = cleanup();
+    releaseProbe();
     cleanup();
     console.log('Interrupted setup, foreign inode protection and repeated cleanup OK');
     state.nodes = {};
@@ -553,7 +687,7 @@ export async function testService({
       assert.equal(prop('ExecMainStatus'), '1');
       assert.equal(prop('MainPID'), '0');
       noListener();
-      absent(credential);
+      released('credential', () => absent(credential));
       scan(state, 'negative exit');
       if (state.socket) assert.equal(stat(socket), state.socket);
       else absent(socket);
@@ -561,21 +695,28 @@ export async function testService({
     }
     async function refuse(label, config = negative) {
       stage = label;
+      operation = 'configure refusal';
       configure(config);
+      operation = 'negative start';
       ctl('start', unit);
+      operation = 'verify refusal';
       await failed();
     }
-    async function start(action = 'start') {
-      stage = 'healthy ' + action;
-      ctl(action, unit);
+    async function start(action = 'start', label = 'healthy ' + action, inspect) {
+      stage = label;
+      measure('systemctl ' + action, () => ctl(action, unit));
+      operation = 'service state and listener';
       await until(() => {
         assert.notEqual(prop('ActiveState'), 'failed');
         return run('ss', '-Hxl').includes(socket);
       }, signal);
       remember();
-      assert.equal(await sudoHealth(), 200);
       const pid = prop('MainPID');
       assert.match(pid, /^[1-9]\d*$/);
+      measure('active service', () => assert.equal(prop('ActiveState'), 'active'));
+      if (inspect) inspect(pid);
+      measure('Unix health', () => assert.equal(sudoHealth(), 200));
+      operation = 'process identity and socket';
       assert.equal(sudo('readlink', '/proc/' + pid + '/exe'), root + '/node');
       assert.equal(sudo('readlink', '/proc/' + pid + '/cwd'), root);
       assert.ok(
@@ -630,7 +771,7 @@ export async function testService({
       assert.equal(prop('Result'), 'success');
       noListener();
       absent(socket);
-      absent(credential);
+      released('credential', () => absent(credential));
       delete state.socket;
       save(state);
     }
@@ -738,27 +879,82 @@ export async function testService({
         unit,
     );
     await refuse('writable credential', injected);
-    const file = root + '/bad/credentials/database';
-    sudo('chown', 'root:root', file);
-    sudo('chmod', '0400', file);
-    const baseAcl = 'u:' + state.uid + ':r--,g::---,o::---,m::r--';
+    stage = 'positive ACL';
+    const file = root + '/bad/credentials/database',
+      target = credential + '/database';
+    measure('file owner', () => sudo('chown', 'root:root', file));
+    measure('file mode', () => sudo('chmod', '0400', file));
+    measure('initial metadata', () =>
+      assert.equal(sudo('stat', '-c', '%u:%g:%a:%h', file), '0:0:400:1'),
+    );
+    const baseAcl = measure('base ACL', () => 'u:' + state.uid + ':r--,g::---,o::---,m::r--');
+    const expected = [
+      'user::r--',
+      'user:' + state.uid + ':r--',
+      'group::---',
+      'mask::r--',
+      'other::---',
+    ].join('\n');
     const applyAcl = (spec) => {
-      sudo('setfacl', '-b', file);
-      sudo('setfacl', '-n', '-m', spec, file);
-      sudo('-u', 'nobody', 'test', '!', '-r', file);
+      measure('clear extended ACL', () => sudo('setfacl', '-b', file));
+      measure('setfacl', () => sudo('setfacl', '-n', '-m', spec, file));
+      for (const who of [user, 'nobody'])
+        measure('deny host path ' + who, () => sudo('-u', who, 'test', '!', '-r', file));
+      return measure('getfacl', () => sudo('getfacl', '-cpn', '--', file));
     };
-    applyAcl(baseAcl);
-    configure(injected);
-    await start();
-    ctl('stop', unit);
+    const actual = applyAcl(baseAcl);
+    measure('verify base ACL and owner', () => {
+      assert.equal(actual, expected);
+      assert.equal(sudo('stat', '-c', '%u:%g:%a:%h', file), '0:0:440:1');
+      assert.equal(
+        sudo('stat', '-c', '%u:%g:%a', root + '/bad/credentials'),
+        state.uid + ':' + state.gid + ':500',
+      );
+    });
+    // ExecStartPre runs in its own mount namespace. Also check MainPID below.
+    const control = injected.replace(
+      '[Service]',
+      '[Service]\nExecStartPre=/usr/bin/mountpoint -q ' +
+        credential +
+        '\nExecStartPre=/usr/bin/test -r ' +
+        target +
+        '\nExecStartPre=/usr/bin/test ! -r ' +
+        file,
+    );
+    measure('configure bind mount', () => configure(control));
+    await start('start', 'positive ACL', (pid) => {
+      const ns = (...args) => sudo('nsenter', '--target', pid, '--mount', '--', ...args);
+      measure('verify MainPID bind mount', () => {
+        ns('mountpoint', '-q', credential);
+        assert.equal(ns('stat', '-c', '%d:%i', target), identity(file));
+        assert.equal(ns('stat', '-c', '%u:%g:%a:%h', target), '0:0:440:1');
+        assert.equal(ns('getfacl', '-cpn', '--', target), expected);
+      });
+      const as = (uid, gid, ...args) =>
+        ns(
+          'setpriv',
+          '--reuid=' + uid,
+          '--regid=' + gid,
+          '--clear-groups',
+          '/usr/bin/test',
+          ...args,
+        );
+      measure('allow API in namespace', () => as(state.uid, state.gid, '-r', target));
+      measure('deny API source path in namespace', () => as(state.uid, state.gid, '!', '-r', file));
+      measure('deny nobody in namespace', () => as('nobody', 'nogroup', '!', '-r', target));
+    });
+    measure('positive stop', () => ctl('stop', unit));
+    operation = 'positive cleanup';
     await stopped();
+    console.log('Positive ACL control and cleanup OK');
     for (const [label, spec] of [
       ['extra named UID', baseAcl + ',u:nobody:---'],
       ['extra named group', baseAcl + ',g:nogroup:---'],
       ['excessive mask', baseAcl.replace('m::r--', 'm::rw-')],
     ]) {
-      applyAcl(spec);
-      const acl = sudo('getfacl', '-cpn', '--', file);
+      stage = label;
+      const acl = applyAcl(spec);
+      operation = 'negative ACL metadata';
       assert.ok(acl.includes('user:' + state.uid + ':r--'));
       assert.ok(
         acl.includes(
@@ -774,13 +970,17 @@ export async function testService({
     state.ownerTest = true;
     save(state);
     sudo('chown', 'root', dir);
-    try {
-      await refuse('wrong runtime owner', manual);
-    } finally {
-      sudo('chown', user, dir);
-      state.ownerTest = false;
-      save(state);
-    }
+    await runSteps([
+      ['runtime owner', () => refuse('wrong runtime owner', manual)],
+      [
+        'restore runtime owner',
+        () => {
+          sudo('chown', user, dir);
+          state.ownerTest = false;
+          save(state);
+        },
+      ],
+    ]);
     for (const args of [['touch'], ['ln', '-s', 'missing']]) {
       absent(socket);
       sudo('-u', user, ...args, socket);
@@ -790,11 +990,15 @@ export async function testService({
     }
     const other = 'wtb_clean_' + id;
     sql('ALTER DATABASE want_to_buy ALLOW_CONNECTIONS false', other);
-    try {
-      await refuse('database unavailable');
-    } finally {
-      sql('ALTER DATABASE want_to_buy ALLOW_CONNECTIONS true', other);
-    }
+    await runSteps([
+      ['database unavailable', () => refuse('database unavailable')],
+      [
+        'restore database',
+        () => {
+          sql('ALTER DATABASE want_to_buy ALLOW_CONNECTIONS true', other);
+        },
+      ],
+    ]);
     for (const [label, bad, restore] of [
       [
         'Session missing',
@@ -823,11 +1027,10 @@ export async function testService({
       ].map((t) => [t, 'ALTER TABLE ' + t, 'ALTER TABLE ' + t.replace('DISABLE', 'ENABLE')]),
     ]) {
       sql(bad);
-      try {
-        await refuse(label);
-      } finally {
-        sql(restore);
-      }
+      await runSteps([
+        ['negative database case', () => refuse(label)],
+        ['restore fixture', () => sql(restore)],
+      ]);
     }
     async function withLock(relation, exercise) {
       // An independent connection holds the lock. The sleep is only a safety lease.
@@ -874,11 +1077,10 @@ export async function testService({
             ) === 't',
           signal,
         );
-      try {
-        await exercise(blocked, release);
-      } finally {
-        release();
-      }
+      await runSteps([
+        ['lock exercise', () => exercise(blocked, release)],
+        ['release lock', release],
+      ]);
     }
     stage = 'blocked preflight';
     configure(negative);
@@ -1005,22 +1207,57 @@ export async function testService({
         !/postgresql:|__Host-wtb_session=|Bearer\s|BEGIN .*PRIVATE KEY/i.test(journal),
     );
     console.log('Stale socket, restart limit, owned recovery and journal checks OK');
-  } catch (e) {
-    if (entry(marker())) scan(state, 'interrupted or failed');
-    const at = String(e.stack).match(/(?:systemd|https-[a-z]+)\.mjs:\d+:\d+/)?.[0] ?? 'harness';
-    throw new Error('Systemd integration failed at ' + stage + ' ' + at);
-  } finally {
-    cleanup();
-    cleanup();
   }
+  let failedScenario = false;
+  await runSteps([
+    [
+      'scenario',
+      async () => {
+        try {
+          await exerciseService();
+        } catch (error) {
+          failedScenario = true;
+          console.error(diagnostic(stage + ' / ' + operation, error));
+          throw error;
+        }
+      },
+    ],
+    [
+      'service state',
+      () => {
+        if (failedScenario) snapshot();
+      },
+    ],
+    [
+      'journal failure',
+      () => {
+        if (failedScenario && entry(marker())) scan(state, 'interrupted or failed');
+      },
+    ],
+    [
+      'service cleanup',
+      () => {
+        releaseMarker = cleanup();
+      },
+    ],
+  ]);
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
-  try {
-    cleanup();
-    cleanup();
-    verifyHost();
-  } catch {
-    console.error('Cleanup or postcondition failed');
+  await runSteps([
+    [
+      'fallback cleanup',
+      () => {
+        releaseMarker = cleanup();
+      },
+    ],
+    ['fallback postconditions', finishHost],
+    [
+      'repeat cleanup',
+      () => {
+        if (!entry(marker())) cleanup();
+      },
+    ],
+  ]).catch(() => {
     process.exitCode = 1;
-  }
+  });
 }

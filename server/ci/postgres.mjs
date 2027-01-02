@@ -1,3 +1,4 @@
+import { runSteps } from './ci-steps.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -92,6 +93,7 @@ function docker(args, options = {}) {
   return execFileSync('docker', ['--host=unix:///var/run/docker.sock', ...args], {
     encoding: 'utf8',
     timeout: 15000,
+    stdio: ['pipe', 'pipe', 'pipe'],
     killSignal: 'SIGKILL',
     ...options,
   }).trim();
@@ -213,55 +215,78 @@ async function integration() {
        GRANT USAGE, CREATE ON SCHEMA public TO ${migrator};
        GRANT USAGE ON SCHEMA public TO ${seed}, ${app};`);
   const ddl = new PrismaClient({ datasourceUrl: ddlUrl });
-  try {
-    assert.deepEqual(await ddl.$queryRawUnsafe(probe), [
-      { db: database, usr: migrator, ver: '180007', tables: 0 },
-    ]);
-  } finally {
-    await ddl.$disconnect();
-  }
+  await runSteps([
+    [
+      'initial database probe',
+      async () => {
+        assert.deepEqual(await ddl.$queryRawUnsafe(probe), [
+          { db: database, usr: migrator, ver: '180007', tables: 0 },
+        ]);
+      },
+    ],
+    [
+      'disconnect DDL',
+      async () => {
+        await ddl.$disconnect();
+      },
+    ],
+  ]);
   console.log('PostgreSQL 18.7: verified empty private container');
   const migrationRunner =
     (url) =>
     (...args) => {
       interrupted.signal.throwIfAborted();
       execFileSync('./node_modules/.bin/prisma', ['migrate', ...args], {
-        stdio: 'inherit',
+        stdio: 'pipe',
         env: { ...env, DATABASE_URL: url },
         timeout: 60000,
         killSignal: 'SIGKILL',
       });
+      if (['deploy', 'status', 'diff'].includes(args[0]))
+        console.log('Prisma migration ' + args[0] + ' OK');
     };
   const migrate = migrationRunner(ddlUrl);
   // 0_init starts with CREATE SCHEMA IF NOT EXISTS, which checks database CREATE.
   const canCreate = `SELECT datname FROM pg_database WHERE has_database_privilege('${migrator}', oid, 'CREATE')`;
   sql(`GRANT CREATE ON DATABASE ${database} TO ${migrator};`);
-  try {
-    assert.equal(sql(canCreate), database);
-    assert.equal(
-      sql(`SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)
+  await runSteps([
+    [
+      'upgrade',
+      async () => {
+        assert.equal(sql(canCreate), database);
+        assert.equal(
+          sql(`SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)
         AND has_database_privilege(rolname, current_database(), 'CONNECT')
         AND has_schema_privilege(rolname, 'public', 'USAGE')
         AND has_schema_privilege(rolname, 'public', 'CREATE')
       FROM pg_roles WHERE rolname='${migrator}'`),
-      't',
-    );
-    console.log('Restricted migrator: database CREATE limited to the test database');
-    // Deploy the real baseline first, without modifying the checkout.
-    const stage = mkdtempSync(join(tmpdir(), 'wtb-baseline-'));
-    try {
-      const schema = join(stage, 'schema.prisma');
-      copyFileSync('prisma/schema.prisma', schema);
-      mkdirSync(join(stage, 'migrations', '0_init'), { recursive: true });
-      for (const file of ['migration_lock.toml', '0_init/migration.sql']) {
-        copyFileSync(join('prisma/migrations', file), join(stage, 'migrations', file));
-      }
-      migrate('deploy', '--schema', schema);
-    } finally {
-      rmSync(stage, { recursive: true, force: true });
-    }
-    assert.equal(sql('SELECT to_regclass(\'public."Session"\') IS NULL'), 't');
-    sql(`GRANT SELECT, INSERT ON "User","Ad","Review","Notification" TO ${seed};
+          't',
+        );
+        console.log('Restricted migrator: database CREATE limited to the test database');
+        // Deploy the real baseline first, without modifying the checkout.
+        const stage = mkdtempSync(join(tmpdir(), 'wtb-baseline-'));
+        await runSteps([
+          [
+            'deploy baseline',
+            async () => {
+              const schema = join(stage, 'schema.prisma');
+              copyFileSync('prisma/schema.prisma', schema);
+              mkdirSync(join(stage, 'migrations', '0_init'), { recursive: true });
+              for (const file of ['migration_lock.toml', '0_init/migration.sql']) {
+                copyFileSync(join('prisma/migrations', file), join(stage, 'migrations', file));
+              }
+              migrate('deploy', '--schema', schema);
+            },
+          ],
+          [
+            'remove baseline staging',
+            async () => {
+              rmSync(stage, { recursive: true, force: true });
+            },
+          ],
+        ]);
+        assert.equal(sql('SELECT to_regclass(\'public."Session"\') IS NULL'), 't');
+        sql(`GRANT SELECT, INSERT ON "User","Ad","Review","Notification" TO ${seed};
       GRANT DELETE, UPDATE (name,"passwordHash") ON "User" TO ${seed};
       SET ROLE ${seed};
       INSERT INTO "User" (id,email,"passwordHash",name,role) VALUES
@@ -273,28 +298,34 @@ async function integration() {
         VALUES ('review',5,'other','fixture','ad');
       INSERT INTO "Notification" (id,title,message,"userId")
         VALUES ('notice','test','test','fixture');`);
-    const snapshot = () =>
-      ['User', 'Ad', 'Review', 'Notification'].map((table) =>
-        sql(`SELECT json_agg(t ORDER BY id) FROM "${table}" t`),
-      );
-    const before = snapshot();
-    migrate('deploy');
-    assert.deepEqual(snapshot(), before);
-    console.log('Baseline application rows preserved');
-    migrate('status');
-    migrate(
-      'diff',
-      '--from-schema-datasource',
-      'prisma/schema.prisma',
-      '--to-schema-datamodel',
-      'prisma/schema.prisma',
-      '--exit-code',
-    );
-  } finally {
-    sql(`REVOKE CREATE ON DATABASE ${database} FROM ${migrator};`);
-    assert.equal(sql(canCreate), '');
-    console.log('Migrator database CREATE revoked');
-  }
+        const snapshot = () =>
+          ['User', 'Ad', 'Review', 'Notification'].map((table) =>
+            sql(`SELECT json_agg(t ORDER BY id) FROM "${table}" t`),
+          );
+        const before = snapshot();
+        migrate('deploy');
+        assert.deepEqual(snapshot(), before);
+        console.log('Baseline application rows preserved');
+        migrate('status');
+        migrate(
+          'diff',
+          '--from-schema-datasource',
+          'prisma/schema.prisma',
+          '--to-schema-datamodel',
+          'prisma/schema.prisma',
+          '--exit-code',
+        );
+      },
+    ],
+    [
+      'revoke migrator',
+      async () => {
+        sql(`REVOKE CREATE ON DATABASE ${database} FROM ${migrator};`);
+        assert.equal(sql(canCreate), '');
+        console.log('Migrator database CREATE revoked');
+      },
+    ],
+  ]);
   const historyQuery =
     'SELECT migration_name,checksum,finished_at IS NOT NULL,rolled_back_at IS NULL,applied_steps_count > 0 FROM _prisma_migrations ORDER BY started_at, migration_name';
   const history = sql(historyQuery);
@@ -319,34 +350,48 @@ async function integration() {
     GRANT USAGE, CREATE ON SCHEMA public TO ${migrator};`);
   const cleanUrl = connection(migrator, ddlPassword, clean);
   const fresh = new PrismaClient({ datasourceUrl: cleanUrl });
-  try {
-    assert.equal(sql(canCreate), clean);
-    assert.deepEqual(await fresh.$queryRawUnsafe(probe), [
-      { db: clean, usr: migrator, ver: '180007', tables: 0 },
-    ]);
-    const install = migrationRunner(cleanUrl);
-    install('deploy');
-    install('status');
-    install(
-      'diff',
-      '--from-schema-datasource',
-      'prisma/schema.prisma',
-      '--to-schema-datamodel',
-      'prisma/schema.prisma',
-      '--exit-code',
-    );
-    assert.equal(cleanSql(historyQuery), history);
-    assert.equal(
-      cleanSql(`SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal
+  await runSteps([
+    [
+      'clean installation',
+      async () => {
+        assert.equal(sql(canCreate), clean);
+        assert.deepEqual(await fresh.$queryRawUnsafe(probe), [
+          { db: clean, usr: migrator, ver: '180007', tables: 0 },
+        ]);
+        const install = migrationRunner(cleanUrl);
+        install('deploy');
+        install('status');
+        install(
+          'diff',
+          '--from-schema-datasource',
+          'prisma/schema.prisma',
+          '--to-schema-datamodel',
+          'prisma/schema.prisma',
+          '--exit-code',
+        );
+        assert.equal(cleanSql(historyQuery), history);
+        assert.equal(
+          cleanSql(`SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal
       AND tgenabled='O' AND tgname IN ('revoke_sessions_on_role_change','prevent_session_revocation_change')`),
-      '2',
-    );
-    console.log('Clean install: history, checksums, triggers and drift OK');
-  } finally {
-    cleanSql(`REVOKE CREATE ON DATABASE ${clean} FROM ${migrator};`);
-    assert.equal(sql(canCreate), '');
-    await fresh.$disconnect();
-  }
+          '2',
+        );
+        console.log('Clean install: history, checksums, triggers and drift OK');
+      },
+    ],
+    [
+      'revoke clean migrator',
+      async () => {
+        cleanSql(`REVOKE CREATE ON DATABASE ${clean} FROM ${migrator};`);
+        assert.equal(sql(canCreate), '');
+      },
+    ],
+    [
+      'disconnect clean client',
+      async () => {
+        await fresh.$disconnect();
+      },
+    ],
+  ]);
 
   sql(`GRANT SELECT, INSERT ON "Session" TO ${seed};
     GRANT SELECT, INSERT ON "User","Ad","Review","Notification" TO ${app};
@@ -492,11 +537,26 @@ async function integration() {
   await runSessionTests(db, 'postgresql', fixtures);
   const firstClient = new PrismaClient({ datasourceUrl: appUrl });
   const secondClient = new PrismaClient({ datasourceUrl: appUrl });
-  try {
-    await runSessionRaces(db, firstClient, secondClient, fixtures);
-  } finally {
-    await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()]);
-  }
+  await runSteps([
+    [
+      'session races',
+      async () => {
+        await runSessionRaces(db, firstClient, secondClient, fixtures);
+      },
+    ],
+    [
+      'disconnect first client',
+      async () => {
+        await firstClient.$disconnect();
+      },
+    ],
+    [
+      'disconnect second client',
+      async () => {
+        await secondClient.$disconnect();
+      },
+    ],
+  ]);
   const base = 'http://127.0.0.1:31917/api';
   interrupted.signal.throwIfAborted();
   const apiEnv = {
@@ -523,7 +583,7 @@ async function integration() {
   console.log('Restricted API role verified; no bootstrap or migration credentials');
   const { runSessionHttp } = await import('./session-http.mjs');
   await runSessionHttp(db, appUrl, interrupted.signal, fixtures);
-  api = spawn(process.execPath, ['dist/index.js'], { stdio: 'inherit', env: apiEnv });
+  api = spawn(process.execPath, ['dist/index.js'], { stdio: 'ignore', env: apiEnv });
   await ready(
     async () => {
       assert.ok(api.exitCode === null && api.signalCode === null, 'API exited before readiness');
@@ -702,15 +762,14 @@ async function integration() {
     await httpsSuite(db, appUrl, id, interrupted.signal);
   }
 }
-try {
-  await integration();
-} finally {
-  try {
-    await stopApi();
-  } finally {
-    try {
-      await Promise.all([db?.$disconnect(), fixtures?.$disconnect()]);
-    } finally {
+await runSteps([
+  ['integration', integration],
+  ['stopApi', stopApi],
+  ['disconnect runtime', () => db?.$disconnect()],
+  ['disconnect fixtures', () => fixtures?.$disconnect()],
+  [
+    'container cleanup',
+    () => {
       if (container) {
         if (systemdJob) {
           assert.equal(
@@ -727,13 +786,23 @@ try {
           );
         }
         docker(['rm', '-fv', container]);
-        if (systemdJob) {
-          assert.equal(docker(['ps', '-aq', '--no-trunc', '--filter', 'id=' + container]), '');
-          (await import('./systemd.mjs')).verifyHost();
-          console.log('Verified disposable container absent, all ports released and host clean');
-        }
         console.log('Test container removed');
       }
-    }
-  }
-}
+    },
+  ],
+  [
+    'container postcondition',
+    () => {
+      if (systemdJob && container)
+        assert.equal(docker(['ps', '-aq', '--no-trunc', '--filter', 'id=' + container]), '');
+    },
+  ],
+  [
+    'host postconditions',
+    async () => {
+      if (systemdJob) await (await import('./systemd.mjs')).finishHost();
+    },
+  ],
+]).catch(() => {
+  process.exitCode = 1;
+});
