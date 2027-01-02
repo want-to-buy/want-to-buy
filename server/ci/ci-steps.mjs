@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 
 // Labels are internal constants. Never interpolate command lines, exception
@@ -52,4 +53,52 @@ export function removeOwnedEntry(expected, readIdentity, remove) {
 export async function finishChecked(checks, commit, report) {
   await runSteps(checks, report);
   await commit();
+}
+
+// One monotonic deadline for all observations and child commands, including nested probes.
+const deadlines = new AsyncLocalStorage();
+export function within(ms, work) {
+  assert.ok(Number.isFinite(ms) && ms > 0);
+  const parent = deadlines.getStore() ?? Infinity;
+  return deadlines.run(Math.min(parent, performance.now() + ms), work);
+}
+export function remaining(cap) {
+  const left = Math.floor(Math.min(cap, (deadlines.getStore() ?? Infinity) - performance.now()));
+  if (left < 1)
+    throw Object.assign(new Error('Observation budget exhausted'), { code: 'ETIMEDOUT' });
+  return left;
+}
+export function commandBudget(cap) {
+  return deadlines.getStore() === undefined
+    ? { timeout: cap }
+    : { timeout: remaining(cap), killSignal: 'SIGKILL' };
+}
+// Keep Docker's hard stop even outside an observation deadline.
+export function dockerOptions(options = {}) {
+  return {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    ...options,
+    ...commandBudget(options.timeout ?? 15000),
+    killSignal: 'SIGKILL',
+  };
+}
+export function observe(check, ms = 4000) {
+  return within(ms, () => {
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    for (let attempt = 0; attempt <= Math.ceil(ms / 100); attempt++) {
+      remaining(ms);
+      try {
+        check();
+      } catch (error) {
+        if (error?.code !== 'ERR_ASSERTION' && error?.status !== 1) throw error;
+        if (attempt === Math.ceil(ms / 100))
+          throw Object.assign(new Error('Observation limit'), { code: 'ETIMEDOUT' });
+        Atomics.wait(sleep, 0, 0, remaining(100));
+        continue;
+      }
+      remaining(ms);
+      return;
+    }
+  });
 }

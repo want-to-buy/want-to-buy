@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
@@ -379,4 +380,105 @@ console.log('Passive import and real entrypoint configuration refusals OK');
     ['scenario', 'scan', 'cleanup', 'verifyHost'],
   );
   console.log('SYS-01 retained marker on failure, nonzero process exit and safe diagnostics OK');
+}
+
+{
+  const { commandBudget, within, observe } = await import('./ci-steps.mjs');
+  const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  let checks = 0;
+  observe(() => {
+    if (++checks === 1) assert.fail('pending');
+  }, 1500);
+  assert.equal(checks, 2);
+  let timedOut = false;
+  const start = performance.now();
+  assert.throws(
+    () =>
+      within(450, () => {
+        const first = commandBudget(35000);
+        assert.ok(first.timeout <= 450);
+        pause(90);
+        observe(() => {
+          const next = commandBudget(35000);
+          assert.ok(next.timeout < first.timeout);
+          try {
+            execFileSync(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+              ...next,
+              stdio: 'ignore',
+            });
+          } catch (error) {
+            timedOut = error.code === 'ETIMEDOUT';
+            throw error;
+          }
+        });
+      }),
+    { code: 'ETIMEDOUT' },
+  );
+  const elapsed = performance.now() - start;
+  assert.ok(timedOut);
+  assert.ok(elapsed >= 350 && elapsed < 2500);
+  assert.throws(() => observe(() => pause(80), 40), { code: 'ETIMEDOUT' });
+  let attempts = 0;
+  assert.throws(
+    () =>
+      observe(() => {
+        attempts++;
+        assert.fail('pending');
+      }, 250),
+    { code: 'ETIMEDOUT' },
+  );
+  assert.ok(attempts >= 1 && attempts <= 3);
+  assert.equal(commandBudget(35000).timeout, 35000);
+  console.log(
+    'A-06 shared deadline, bounded polls, late success rejected, hung probe terminated ms=' +
+      Math.round(elapsed),
+  );
+}
+
+{
+  const { dockerOptions, within } = await import('./ci-steps.mjs');
+  const defaults = dockerOptions();
+  assert.equal(defaults.timeout, 15000);
+  assert.equal(defaults.killSignal, 'SIGKILL');
+  const custom = { timeout: 120000, killSignal: 'SIGTERM', input: 'synthetic' };
+  assert.equal(dockerOptions(custom).timeout, 120000);
+  assert.equal(dockerOptions(custom).killSignal, 'SIGKILL');
+  within(3000, () => {
+    const outer = dockerOptions(custom);
+    assert.ok(outer.timeout > 0 && outer.timeout <= 3000);
+    assert.equal(outer.killSignal, 'SIGKILL');
+    assert.equal(outer.input, custom.input);
+    assert.equal(dockerOptions({ timeout: 50 }).timeout, 50);
+    within(1000, () => {
+      const inner = dockerOptions();
+      assert.ok(inner.timeout > 0 && inner.timeout <= 1000 && inner.timeout < outer.timeout);
+      assert.equal(inner.killSignal, 'SIGKILL');
+      within(60000, () => {
+        const nested = dockerOptions(custom);
+        assert.ok(nested.timeout > 0 && nested.timeout <= inner.timeout);
+        assert.equal(nested.killSignal, 'SIGKILL');
+      });
+    });
+  });
+  within(20, () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+    assert.throws(() => dockerOptions(custom), { code: 'ETIMEDOUT' });
+  });
+  // Substitute only the executable and arguments. No Docker or CI environment required.
+  const start = performance.now();
+  const child = spawnSync(
+    process.execPath,
+    ['-e', 'setInterval(()=>{},1000)'],
+    dockerOptions({ timeout: 450 }),
+  );
+  const elapsed = Math.round(performance.now() - start);
+  assert.equal(child.error?.code, 'ETIMEDOUT');
+  assert.ok(child.pid > 0);
+  if (process.platform !== 'win32') assert.equal(child.signal, 'SIGKILL');
+  assert.ok(elapsed >= 350 && elapsed < 2500);
+  assert.deepEqual(dockerOptions(), defaults);
+  console.log(
+    'A-06.1 Docker options: default, overrides, nested and expired budgets, direct child timeout ms=' +
+      elapsed,
+  );
 }

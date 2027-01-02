@@ -1,4 +1,13 @@
-import { finishChecked, diagnostic, runSteps, removeOwnedEntry } from './ci-steps.mjs';
+import {
+  within,
+  observe,
+  remaining,
+  commandBudget,
+  finishChecked,
+  diagnostic,
+  runSteps,
+  removeOwnedEntry,
+} from './ci-steps.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -33,7 +42,7 @@ const run = (bin, ...args) =>
   execFileSync(bin, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 35000,
+    ...commandBudget(35000),
   }).trim();
 const sudo = (...args) => run('sudo', '-n', ...args);
 const ctl = (...args) => sudo('systemctl', ...args);
@@ -158,20 +167,147 @@ function scan(state, phase) {
 // Retry only observations, never destructive operations or identity checks.
 function released(label, check) {
   const start = performance.now();
-  while (true) {
-    try {
-      check();
-      break;
-    } catch (e) {
-      if (performance.now() - start >= 4000) {
-        console.error(diagnostic('release ' + label, e));
-        throw e;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
+  try {
+    observe(check);
+  } catch (e) {
+    console.error(diagnostic('release ' + label, e));
+    throw e;
+  } finally {
+    console.log('Release observation ' + label + ' ms=' + Math.round(performance.now() - start));
   }
-  console.log('Absent ' + label + ' ms=' + Math.round(performance.now() - start));
 }
+
+const coverage = dir + '/acl-coverage';
+// Only PID/UID/state and membership flags leave the observer. No command lines.
+function waitForIdle(uid, root, web) {
+  const seen = new Set();
+  released('processes', () => {
+    const output = sudo(
+      '/usr/bin/python3',
+      '-I',
+      '-c',
+      String.raw`
+import os,sys
+uid,root,web=sys.argv[1:]
+for pid in os.listdir('/proc'):
+ if not pid.isdecimal(): continue
+ p='/proc/'+pid
+ try:
+  with open(p+'/status') as f:
+   fields=dict(x.split(':',1) for x in f if x.startswith(('Uid:','State:')))
+  owner=fields['Uid'].split()[1]
+  with open(p+'/cgroup') as f: groups=f.read().splitlines()
+  api=any('wtb-session.service' in x.split('/') for x in groups)
+  proxy=any(web+'.service' in x.split('/') for x in groups)
+  try: exe=os.readlink(p+'/exe')
+  except FileNotFoundError: exe=''
+  if owner==uid or api or proxy or exe in (root+'/node',root+'/nginx'):
+   print(pid,owner,fields['State'].split()[0],int(api),int(proxy))
+ except (FileNotFoundError,ProcessLookupError): continue
+`,
+      uid ?? '-',
+      root,
+      web,
+    );
+    if (!output) return;
+    for (const row of output.split('\n')) {
+      assert.match(row, /^\d+ \d+ [A-Za-z] [01] [01]$/);
+      if (seen.has(row)) continue;
+      seen.add(row);
+      const [pid, owner, status, api, proxy] = row.split(' ');
+      console.log(
+        'Process pending PID=' +
+          pid +
+          ' UID=' +
+          owner +
+          ' state=' +
+          status +
+          ' API-cgroup=' +
+          api +
+          ' proxy-cgroup=' +
+          proxy,
+      );
+    }
+    assert.fail('Processes still present');
+  });
+}
+
+function coverageFiles(state, verify = false) {
+  assert.ok(state.coverage);
+  assert.equal(stat(dir), state.directory);
+  assert.equal(stat(coverage), state.coverage);
+  const files = sudo('ls', '-A1', coverage).split('\n').filter(Boolean);
+  const main = files.filter((name) => name.endsWith('-0.json'));
+  if (verify) assert.equal(main.length, 1);
+  for (const name of files) {
+    assert.match(name, /^coverage-\d+-\d+-\d+\.json$/);
+    assert.equal(name.split('-')[1], state.pid);
+    const path = coverage + '/' + name;
+    const meta = stat(path);
+    assert.equal(sudo('stat', '-c', '%u:%h:%F', path), state.uid + ':1:regular file');
+    if (verify && name === main[0]) {
+      // Report counts only, never source maps, paths, or coverage data.
+      const counts = JSON.parse(
+        sudo(
+          '-u',
+          user,
+          '/usr/bin/python3',
+          '-I',
+          '-c',
+          String.raw`
+import json,sys
+with open(sys.argv[1]) as f: data=json.load(f)['result']
+profile,=[s for s in data if s['url']==sys.argv[2]+'/production-profile.js']
+# A failed getfacl would reach privateMode but not the requireSafe throw.
+with open(sys.argv[3],encoding='utf8') as f: source=f.read()
+guard,=[f for f in profile['functions'] if f['functionName']=='requireSafe']
+offset=source.index('throw ', guard['ranges'][0]['startOffset'])
+ranges=[r for r in guard['ranges'] if r['startOffset']<=offset<r['endOffset']]
+throws=min(ranges,key=lambda r:r['endOffset']-r['startOffset'])['count']
+print(json.dumps({'throws':throws,**{f['functionName']:f['ranges'][0]['count'] for f in profile['functions'] if f['functionName'] in ('loadCredential','privateMode','checkNode','checkVacant','parseCredential')}}))
+`,
+          path,
+          'file://' + rootOf(state.id) + '/dist',
+          rootOf(state.id) + '/dist/production-profile.js',
+        ),
+      );
+      assert.deepEqual(
+        counts,
+        state.reject
+          ? {
+              throws: 1,
+              loadCredential: 1,
+              checkNode: 5,
+              privateMode: 2,
+              checkVacant: 0,
+              parseCredential: 0,
+            }
+          : {
+              throws: 0,
+              loadCredential: 1,
+              checkNode: 6,
+              privateMode: 3,
+              checkVacant: 1,
+              parseCredential: 1,
+            },
+      );
+      console.log(
+        'ACL application V8 counts verified ' +
+          (state.reject ? 'rejected at file check' : 'credential accepted'),
+      );
+    }
+    assert.equal(stat(path), meta);
+    sudo('unlink', path);
+  }
+  assert.equal(stat(coverage), state.coverage);
+  sudo('rmdir', coverage);
+  delete state.coverage;
+  delete state.pid;
+  delete state.reject;
+  save(state);
+}
+
+let cleanupStarted;
 let releaseMarker;
 export async function finishHost() {
   guard();
@@ -229,9 +365,22 @@ export async function finishHost() {
       absent(marker());
     },
   );
+  if (cleanupStarted)
+    console.log(
+      'Cleanup through postconditions ms=' + Math.round(performance.now() - cleanupStarted),
+    );
   console.log('Verified disposable container absent, all ports released and host clean');
 }
 function cleanup(probe = false) {
+  const t = performance.now();
+  if (!probe) cleanupStarted = t;
+  try {
+    return cleanupOwned(probe);
+  } finally {
+    console.log('Cleanup pass ms=' + Math.round(performance.now() - t));
+  }
+}
+function cleanupOwned(probe) {
   guard();
   const tmp = marker() + '.next';
   let tempFailed = false;
@@ -303,18 +452,10 @@ function cleanup(probe = false) {
   });
   const idle = step('processes', () => {
     assert.ok(webGone && apiGone);
-    assert.ok(
-      !sudo('ps', '-eo', 'args=')
-        .split('\n')
-        .some(
-          (line) =>
-            line.startsWith(root + '/node ') ||
-            line.includes('nginx: master process ' + root + '/nginx'),
-        ),
-    );
-    if (uid) assert.ok(!run('ps', '-eo', 'uid=').split(/\s+/).includes(uid));
+    waitForIdle(uid, root, web);
   });
   const dirGone = step('runtime', () => {
+    assert.ok(idle);
     const staging = '/run/wtb-stage-' + id;
     if (present(staging)) {
       assert.equal(identity(staging), state.staging);
@@ -330,6 +471,7 @@ function cleanup(probe = false) {
       )
         sudo('chown', user, dir);
       assert.equal(stat(dir), state.directory);
+      if (state.coverage && present(coverage)) coverageFiles(state);
       const files = sudo('ls', '-A1', dir);
       if (files) {
         assert.equal(files, 'api.sock');
@@ -434,13 +576,17 @@ function cleanup(probe = false) {
 }
 
 async function until(predicate, signal, ms = 12000) {
-  const end = performance.now() + ms;
-  do {
-    signal.throwIfAborted();
-    if (await predicate()) return;
-    await wait(100);
-  } while (performance.now() < end);
-  throw Error('Timed out');
+  return within(ms, async () => {
+    for (let attempt = 0; attempt <= Math.ceil(ms / 100); attempt++) {
+      signal.throwIfAborted();
+      remaining(ms);
+      const ok = await predicate();
+      remaining(ms);
+      if (ok) return;
+      await wait(remaining(100), undefined, { signal });
+    }
+    throw Error('Timed out');
+  });
 }
 export async function testService({
   db,
@@ -497,14 +643,6 @@ export async function testService({
     return value;
   }
   function snapshot() {
-    if (stage === 'positive ACL') {
-      // systemd may include arguments in this property. Only emit numeric statuses.
-      const statuses = Array.from(
-        prop('ExecStartPre').matchAll(/status=(\d{1,3})\b/g),
-        (m) => m[1],
-      ).slice(0, 3);
-      console.error('Mount / readable / source-denied prechecks exit codes=' + statuses.join(','));
-    }
     const active = prop('ActiveState'),
       result = prop('Result'),
       status = prop('ExecMainStatus');
@@ -702,9 +840,10 @@ export async function testService({
       operation = 'verify refusal';
       await failed();
     }
-    async function start(action = 'start', label = 'healthy ' + action, inspect) {
+    async function start(action = 'start', label = 'healthy ' + action, began) {
+      const t = began ?? performance.now();
       stage = label;
-      measure('systemctl ' + action, () => ctl(action, unit));
+      if (!began) measure('systemctl ' + action, () => ctl(action, unit));
       operation = 'service state and listener';
       await until(() => {
         assert.notEqual(prop('ActiveState'), 'failed');
@@ -714,7 +853,7 @@ export async function testService({
       const pid = prop('MainPID');
       assert.match(pid, /^[1-9]\d*$/);
       measure('active service', () => assert.equal(prop('ActiveState'), 'active'));
-      if (inspect) inspect(pid);
+
       measure('Unix health', () => assert.equal(sudoHealth(), 200));
       operation = 'process identity and socket';
       assert.equal(sudo('readlink', '/proc/' + pid + '/exe'), root + '/node');
@@ -732,6 +871,7 @@ export async function testService({
         sudo('stat', '-c', '%U:%G:%a', dir, socket),
         'wtb-api:wtb-proxy:750\nwtb-api:wtb-proxy:660',
       );
+      console.log('Startup to verified health ms=' + Math.round(performance.now() - t));
       return pid;
     }
 
@@ -774,6 +914,12 @@ export async function testService({
       released('credential', () => absent(credential));
       delete state.socket;
       save(state);
+    }
+    async function stopHealthy() {
+      const t = performance.now();
+      ctl('stop', unit);
+      await stopped();
+      console.log('Shutdown to release ms=' + Math.round(performance.now() - t));
     }
     configure(normal);
     const initial = await start();
@@ -843,8 +989,7 @@ export async function testService({
       socket,
     );
     assert.notEqual(await start('restart'), initial);
-    ctl('stop', unit);
-    await stopped();
+    await stopHealthy();
     console.log('Real start, UID/GID, Unix-only 0660, nobody denied, restart and stop OK');
     for (const setting of [
       'WTB_AUTH_MODE=jwt',
@@ -869,19 +1014,18 @@ export async function testService({
     await refuse('root', manual.replace('User=wtb-api', 'User=root'));
     await refuse('missing credential', negative.replace(/^LoadCredential=.*$/m, ''));
     await refuse('wrong database', negative.replace('/database\n', '/invalid\n'));
-    const injected = negative.replace(
-      /^LoadCredential=.*$/m,
-      'Environment=CREDENTIALS_DIRECTORY=/run/credentials/' +
-        unit +
-        '\nTemporaryFileSystem=/run/credentials:mode=0755\nBindReadOnlyPaths=' +
-        root +
-        '/bad/credentials:/run/credentials/' +
-        unit,
-    );
-    await refuse('writable credential', injected);
-    stage = 'positive ACL';
     const file = root + '/bad/credentials/database',
       target = credential + '/database';
+    const version = run('/usr/bin/mountpoint', '--version').match(/util-linux \d+(?:\.\d+)+/);
+    assert.ok(version);
+    console.log('mountpoint ' + version[0]);
+    // Retain systemd's own credential mounts. Overlay only the synthetic file.
+    const mounted = negative.replace(
+      '[Service]',
+      '[Service]\nBindReadOnlyPaths=' + file + ':' + target,
+    );
+    await refuse('writable credential', mounted);
+    stage = 'positive ACL';
     measure('file owner', () => sudo('chown', 'root:root', file));
     measure('file mode', () => sudo('chmod', '0400', file));
     measure('initial metadata', () =>
@@ -902,33 +1046,137 @@ export async function testService({
         measure('deny host path ' + who, () => sudo('-u', who, 'test', '!', '-r', file));
       return measure('getfacl', () => sudo('getfacl', '-cpn', '--', file));
     };
-    const actual = applyAcl(baseAcl);
-    measure('verify base ACL and owner', () => {
-      assert.equal(actual, expected);
-      assert.equal(sudo('stat', '-c', '%u:%g:%a:%h', file), '0:0:440:1');
+
+    mkdirSync(root + '/ci', { mode: 0o755 });
+    track('ci');
+    copyFileSync('ci/acl-proof.mjs', root + '/ci/acl-proof.mjs');
+    chmodSync(root + '/ci/acl-proof.mjs', 0o644);
+    writeFileSync(
+      root + '/ci/start.sh',
+      [
+        'set -eu',
+        root + '/node ' + root + '/ci/acl-proof.mjs main',
+        'export NODE_V8_COVERAGE=' + coverage,
+        'exec ' + root + '/node ' + root + '/dist/index.js',
+      ].join('\n') + '\n',
+    );
+    const control = mounted.replace(
+      /^ExecStart=.*$/m,
+      'ExecStartPre=' +
+        root +
+        '/node ' +
+        root +
+        '/ci/acl-proof.mjs pre\nExecStart=/bin/sh ' +
+        root +
+        '/ci/start.sh',
+    );
+    const ids = new Set();
+    async function exerciseAcl(label, spec = baseAcl, extra) {
+      stage = label;
+      const reject = spec !== baseAcl,
+        wide = spec.endsWith('m::rw-');
+      const acl = applyAcl(spec);
+      operation = 'exact source ACL';
+      const lines = expected.split('\n');
+      if (wide) lines[3] = 'mask::rw-';
+      if (extra) lines.push(extra);
+      assert.deepEqual(acl.split('\n').sort(), lines.sort());
+      assert.equal(sudo('stat', '-c', '%u:%g:%a:%h', file), wide ? '0:0:460:1' : '0:0:440:1');
       assert.equal(
         sudo('stat', '-c', '%u:%g:%a', root + '/bad/credentials'),
         state.uid + ':' + state.gid + ':500',
       );
-    });
-    // ExecStartPre runs in its own mount namespace. Also check MainPID below.
-    const control = injected.replace(
-      '[Service]',
-      '[Service]\nExecStartPre=/usr/bin/mountpoint -q ' +
-        credential +
-        '\nExecStartPre=/usr/bin/test -r ' +
-        target +
-        '\nExecStartPre=/usr/bin/test ! -r ' +
-        file,
-    );
-    measure('configure bind mount', () => configure(control));
-    await start('start', 'positive ACL', (pid) => {
+      writeFileSync(
+        root + '/ci/expected.json',
+        JSON.stringify({
+          uid: state.uid,
+          gid: state.gid,
+          source: identity(file),
+          hostNS: readlinkSync('/proc/self/ns/mnt'),
+          mode: wide ? 0o460 : 0o440,
+          acl,
+          reject,
+        }),
+      );
+      measure('configure bind mount', () => configure(control));
+      assert.equal(stat(dir), state.directory);
+      sudo('-u', user, 'mkdir', '-m', '700', coverage);
+      state.coverage = stat(coverage);
+      state.reject = reject;
+      save(state);
+      noListener();
+      absent(socket);
+      const began = performance.now();
+      operation = 'ExecStartPre and start';
+      let inv;
+      const seen = new Set();
+      function journal() {
+        assert.match(inv, /^[0-9a-f]{32}$/);
+        const lines = sudo(
+          'journalctl',
+          '--no-pager',
+          '-b',
+          '-o',
+          'cat',
+          '_SYSTEMD_INVOCATION_ID=' + inv,
+        ).split('\n');
+        for (const line of lines) {
+          if (
+            !/^ACL (?:(?:pre|main) (?:path|directory|namespace|dir-record|file-record|identity|owner-mode|access|acl|checkNode|mountpoint (?:file|dir) exit=\d{1,3}|verified (?:accept|reject) mnt:\[\d+\])|probe refused at (?:context|path|directory|namespace|dir-record|file-record|identity|owner-mode|access|acl|checkNode|handoff))$/.test(
+              line,
+            ) ||
+            seen.has(line)
+          )
+            continue;
+          seen.add(line);
+          console.log(line);
+        }
+        return lines;
+      }
+      try {
+        ctl('start', unit);
+      } catch (error) {
+        await runSteps([
+          [
+            'ACL start',
+            () => {
+              throw error;
+            },
+          ],
+          [
+            'ACL start diagnosis',
+            () => {
+              const status = prop('ExecStartPre').match(/status=(\d{1,3})\b/)?.[1];
+              console.error('ExecStartPre status=' + (status ?? 'unknown'));
+              inv = prop('InvocationID');
+              assert.ok(!ids.has(inv));
+              journal();
+            },
+          ],
+        ]);
+      }
+      inv = prop('InvocationID');
+      assert.ok(!ids.has(inv));
+      ids.add(inv);
+      const pid = prop('MainPID');
+      assert.match(pid, /^[1-9]\d*$/);
+      state.pid = pid;
+      save(state);
+      operation = 'current pre and main namespace evidence';
+      const nsId = sudo('readlink', '/proc/' + pid + '/ns/mnt');
+      const result = reject ? 'reject' : 'accept';
+      await until(() => {
+        const lines = journal();
+        assert.equal(prop('ActiveState'), 'active');
+        return (
+          lines.some((x) => x.startsWith('ACL pre verified ' + result + ' ')) &&
+          lines.includes('ACL main verified ' + result + ' ' + nsId)
+        );
+      }, signal);
       const ns = (...args) => sudo('nsenter', '--target', pid, '--mount', '--', ...args);
-      measure('verify MainPID bind mount', () => {
-        ns('mountpoint', '-q', credential);
+      measure('MainPID read-only file bind identity', () => {
         assert.equal(ns('stat', '-c', '%d:%i', target), identity(file));
-        assert.equal(ns('stat', '-c', '%u:%g:%a:%h', target), '0:0:440:1');
-        assert.equal(ns('getfacl', '-cpn', '--', target), expected);
+        assert.equal(ns('getfacl', '-cpn', '--', target), acl);
       });
       const as = (uid, gid, ...args) =>
         ns(
@@ -942,30 +1190,41 @@ export async function testService({
       measure('allow API in namespace', () => as(state.uid, state.gid, '-r', target));
       measure('deny API source path in namespace', () => as(state.uid, state.gid, '!', '-r', file));
       measure('deny nobody in namespace', () => as('nobody', 'nogroup', '!', '-r', target));
-    });
-    measure('positive stop', () => ctl('stop', unit));
-    operation = 'positive cleanup';
-    await stopped();
-    console.log('Positive ACL control and cleanup OK');
-    for (const [label, spec] of [
-      ['extra named UID', baseAcl + ',u:nobody:---'],
-      ['extra named group', baseAcl + ',g:nogroup:---'],
-      ['excessive mask', baseAcl.replace('m::r--', 'm::rw-')],
+
+      assert.equal(prop('MainPID'), pid);
+      assert.equal(prop('InvocationID'), inv);
+      writeFileSync(root + '/ci/go-' + inv, '', { flag: 'wx' });
+      if (reject) {
+        operation = 'application ACL rejection';
+        await failed();
+        assert.equal(prop('ExecMainPID'), pid);
+        await until(() => {
+          const log = journal();
+          return (
+            log.includes('Session service failure: preflight') &&
+            log.includes('Production startup refused')
+          );
+        }, signal);
+      } else {
+        assert.equal(await start('start', label, began), pid);
+        await stopHealthy();
+      }
+      operation = 'production branch evidence';
+      coverageFiles(state, true);
+      console.log('ACL verified ' + label);
+    }
+    await exerciseAcl('positive ACL');
+    for (const [name, spec, extra] of [
+      ['named UID', baseAcl + ',u:nobody:---', 'user:' + run('id', '-u', 'nobody') + ':---'],
+      [
+        'named group',
+        baseAcl + ',g:nogroup:---',
+        'group:' + account('group', 'nogroup')[2] + ':---',
+      ],
+      ['excess mask', baseAcl.replace('m::r--', 'm::rw-')],
     ]) {
-      stage = label;
-      const acl = applyAcl(spec);
-      operation = 'negative ACL metadata';
-      assert.ok(acl.includes('user:' + state.uid + ':r--'));
-      assert.ok(
-        acl.includes(
-          label === 'extra named UID'
-            ? 'user:' + run('id', '-u', 'nobody') + ':---'
-            : label === 'extra named group'
-              ? 'group:' + account('group', 'nogroup')[2] + ':---'
-              : 'mask::rw-',
-        ),
-      );
-      await refuse(label, injected);
+      await exerciseAcl(name, spec, extra);
+      await exerciseAcl('restored after ' + name);
     }
     state.ownerTest = true;
     save(state);
@@ -1096,9 +1355,10 @@ export async function testService({
     });
     configure(normal);
     const pid = await start();
+    const interruptStart = performance.now();
     sudo('kill', '-INT', pid);
     await stopped();
-    console.log('Recovery and SIGINT OK');
+    console.log('Recovery and SIGINT OK ms=' + Math.round(performance.now() - interruptStart));
     configure(negative);
     await start();
     stage = 'nginx';
@@ -1196,8 +1456,7 @@ export async function testService({
     removeOwned();
     ctl('reset-failed', unit);
     await start();
-    ctl('stop', unit);
-    await stopped();
+    await stopHealthy();
     stage = 'journal';
     const journal = scan(state, 'successful exercise');
     for (const msg of ['startup timeout', 'drain', 'deadline', 'preflight'])

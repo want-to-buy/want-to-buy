@@ -1,4 +1,4 @@
-import { runSteps } from './ci-steps.mjs';
+import { dockerOptions, runSteps } from './ci-steps.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -89,14 +89,12 @@ const bootstrapPassword = secret(),
   ddlPassword = secret(),
   seedPassword = secret(),
   appPassword = secret();
-function docker(args, options = {}) {
-  return execFileSync('docker', ['--host=unix:///var/run/docker.sock', ...args], {
-    encoding: 'utf8',
-    timeout: 15000,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    killSignal: 'SIGKILL',
-    ...options,
-  }).trim();
+function docker(args, options) {
+  return execFileSync(
+    'docker',
+    ['--host=unix:///var/run/docker.sock', ...args],
+    dockerOptions(options),
+  ).trim();
 }
 let api, db, fixtures, container;
 const interrupted = new AbortController();
