@@ -621,3 +621,117 @@ console.log('Passive import and real entrypoint configuration refusals OK');
     console.log('SYS-01-B.1 R03 confirmed group removed once OK', name);
   }
 }
+
+// SYS-01-C: bind the actual CI source without importing or executing the service.
+{
+  const { API } = await import('typescript/unstable/sync');
+  const { createVirtualFileSystem } = await import('typescript/unstable/fs');
+  const { isCallExpression, isFunctionDeclaration, isIdentifier, isVariableDeclaration } =
+    await import('typescript/unstable/ast');
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const path = (name) => fileURLToPath(new URL(name, import.meta.url)).replaceAll('\\', '/');
+  const file = path('./systemd.mjs'),
+    config = path('./tsconfig.json');
+  const source = readFileSync(file, 'utf8');
+
+  function bindings(text, timerName) {
+    const api = new API({
+      fs: createVirtualFileSystem({
+        [file]: text,
+        [config]: JSON.stringify({
+          compilerOptions: { allowJs: true, noLib: true, noResolve: true, types: [] },
+          files: ['systemd.mjs'],
+        }),
+      }),
+    });
+    try {
+      const snapshot = api.updateSnapshot({ openProjects: [config] });
+      const project = snapshot.getProject(config);
+      const tree = project.program.getSourceFile(file);
+      assert.equal(tree.text, text);
+      const line = (node) => tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+      const findFunction = (body, name) => {
+        const matches = body.statements.filter(
+          (n) => isFunctionDeclaration(n) && n.name?.text === name,
+        );
+        assert.equal(matches.length, 1);
+        return matches[0];
+      };
+      const service = findFunction(tree, 'testService');
+      const setup = findFunction(service.body, 'begin');
+      const exercise = findFunction(service.body, 'exerciseService');
+      const calls = [],
+        timers = [],
+        reads = [];
+      function visit(node) {
+        if (
+          isCallExpression(node) &&
+          isIdentifier(node.expression) &&
+          node.expression.text === 'begin'
+        )
+          calls.push(node.expression);
+        if (
+          isVariableDeclaration(node) &&
+          node.name.text === timerName &&
+          node.parent.parent.parent === exercise.body
+        )
+          timers.push(node);
+        if (
+          isIdentifier(node) &&
+          node.text === timerName &&
+          node.parent.right === node &&
+          node.parent.left?.getText(tree) === 'performance.now()'
+        )
+          reads.push(node);
+        node.forEachChild(visit);
+      }
+      visit(exercise.body);
+      assert.equal(calls.length, 2);
+      assert.equal(timers.length, 1);
+      const timer = timers[0];
+      assert.equal(timer.initializer.getText(tree), 'performance.now()');
+      const uses = reads.filter((n) => n.pos > timer.end);
+      assert.equal(uses.length, 1);
+      const declaration = (node) => {
+        const symbol = project.checker.getSymbolAtLocation(node);
+        assert.equal(symbol?.declarations.length, 1);
+        return symbol.declarations[0].resolve();
+      };
+      assert.ok(
+        declaration(timer.name) === timer && declaration(uses[0]) === timer,
+        'Crash timer binding',
+      );
+      return calls.map((call) => {
+        const target = declaration(call);
+        return {
+          call: line(call),
+          target: line(target),
+          setup: target === setup,
+          shadow: target === timer,
+        };
+      });
+    } finally {
+      api.close();
+    }
+  }
+
+  function requireSetup(rows) {
+    assert.ok(
+      rows.every((row) => row.setup && !row.shadow),
+      'SYS-01-C begin shadowed',
+    );
+  }
+  const actual = bindings(source, 'crashStartedAt');
+  requireSetup(actual);
+  const mutant = bindings(source.replaceAll('crashStartedAt', 'begin'), 'begin');
+  assert.ok(mutant.every((row) => row.shadow && !row.setup));
+  assert.throws(() => requireSetup(mutant), { message: 'SYS-01-C begin shadowed' });
+  const summary = (rows) => rows.map((row) => row.call + '->' + row.target).join(', ');
+  console.log(
+    'SYS-01-C setup ' +
+      summary(actual) +
+      '; crash timer bound; in-memory mutation rejected ' +
+      summary(mutant),
+  );
+}

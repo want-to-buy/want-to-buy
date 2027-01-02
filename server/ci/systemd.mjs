@@ -1656,7 +1656,7 @@ export async function testService({
     assert.equal(prop('MainPID'), victim);
     operation = 'SIGKILL and automatic restarts';
     sudo('kill', '-KILL', victim);
-    const begin = performance.now();
+    const crashStartedAt = performance.now();
     await within(32000, async () => {
       let terminal;
       let killed = false;
@@ -1682,7 +1682,7 @@ export async function testService({
       await quiet(terminal);
       console.log(
         'SIGKILL, two automatic invocations and manager start denial verified ms=' +
-          Math.round(performance.now() - begin),
+          Math.round(performance.now() - crashStartedAt),
       );
     });
     scan(state, 'crash and restart limit');
